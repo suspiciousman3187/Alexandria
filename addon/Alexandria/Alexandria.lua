@@ -2794,7 +2794,7 @@ STORE_COFFER_KEYS[#STORE_COFFER_KEYS + 1] = SPKEY_ID
 
 STORE_DEFAULTS = {
     ['Isakoth']    = { zone = 235, id = 17739953, index = 177, items = { 8711 } },
-    ['Aurix']      = { zone = 243, id = 17772865, index = 321, items = { 9538, 9540, 9542 }, batch = 100 },  -- Rusted I. Card, Black. I. Card, Old I. Card (Ru'Lude Gardens; NPC also appears as "???")
+    ['Aurix']      = { zone = 243, id = 17772867, index = 323, items = { 9538, 9540, 9542 }, batch = 100 },  -- Ru'Lude Gardens G-8: trade to the "???" immediately before Aurix in the entity DAT.
     ['Greyson']    = { zone = 245, id = 17781000, index = 264, items = { 9277 } },
     ['Geosuke']    = { zone = 257, id = 17830144, index = 256, items = { 8798 } },  -- H-P Bayld
     ['Haggleblix'] = { zone = 147, id = 17379846, index = 518, items = { 1455 }, batch = 100 },
@@ -2822,6 +2822,11 @@ STORE_DEFAULTS = {
     ['Anomaly Expert'] = { zone = 257, id = 17830191, index = 303, items = { 3960, 3961, 3962, 8755, 8756, 8757 } },  -- Yggrete stones: Celadon, Zaffre, Alizarin, Phlox, Russet, Aster (Eastern Adoulin)
 }
 
+-- The December 2026 update moved Aurix's "???". Saved entries load before defaults.
+function store_old_aurix(e)
+    return e.zone == 243 and e.id == 17772865 and e.index == 321
+end
+
 function store_merge_entry(name, e)
     if type(e) ~= 'table' then return end
     local me = store_discovered[name]
@@ -2834,6 +2839,9 @@ function store_merge_entry(name, e)
     me.zone = me.zone or e.zone
     me.id = me.id or e.id
     me.index = me.index or e.index
+    if name == 'Aurix' and store_old_aurix(me) then
+        me.id, me.index = STORE_DEFAULTS.Aurix.id, STORE_DEFAULTS.Aurix.index
+    end
     if me.id and me.index and me.zone then
         if not STORE_FIXED_NPCS[name] then
             STORE_FIXED_NPCS[name] = { zone = me.zone, id = me.id, index = me.index, batch = me.batch }
@@ -3010,6 +3018,8 @@ function store_find_npc(name)
     end
     local fx = STORE_FIXED_NPCS[name]
     if fx then
+        -- Old learned aliases (e.g. "???") can mix unrelated items. Keep their data, but never trade to the retired ID.
+        if store_old_aurix(fx) then return nil end
         if experimental_features then
             if store_last_zone == fx.zone then return fx.id, fx.index end
             return nil
@@ -3018,6 +3028,8 @@ function store_find_npc(name)
         if m and m.distance and math.sqrt(m.distance) <= 6 then return fx.id, fx.index end
         return nil
     end
+    -- A request from an older client must not fall through to an arbitrary "???" in Ru'Lude.
+    if name == '???' and store_last_zone == STORE_DEFAULTS.Aurix.zone then return nil end
     if experimental_features then
         local c = store_npc_cache[name]
         if c then return c.id, c.index end
@@ -3967,7 +3979,16 @@ function npc_scan(now)
             if PVENDOR_SHOPS[v.name] and d < 36 and (not pvbestd or d < pvbestd) then pvbest = v; pvbestd = d end
             if v.name == 'Nomad Moogle' and d < 36 then nn = true end
             if v.name == 'Ephemeral Moogle' and d < 36 then eph = true end
-            if STORE_FIXED_NPCS[v.name] and d < 36 then fn[#fn + 1] = v.name end
+            -- Storage uses "Aurix" and Reforge resume uses "???". Match only the actual trade target.
+            if v.id == STORE_FIXED_NPCS.Aurix.id then
+                if v.distance and v.distance <= 36 then
+                    fn[#fn + 1] = 'Aurix'
+                    fn[#fn + 1] = '???'
+                end
+            elseif d < 36 and v.name ~= 'Aurix' then
+                local fx = STORE_FIXED_NPCS[v.name]
+                if fx and not store_old_aurix(fx) then fn[#fn + 1] = v.name end
+            end
             if STORE_NEAREST_NAMES[v.name] and d < 36 then wpn[#wpn + 1] = v.name end
             if watching and npc_watch[v.name] and d < 144 and (not bestd or d < bestd) then best = v; bestd = d end
         end
@@ -8501,9 +8522,8 @@ rf_paused_checked = false  -- have we tried loading the paused file yet (once th
 RF_READY_MENU = { Monisette = 0x182, Ruspix = 0x4B, Coelestrox = 0x1E, ['???'] = 0xBBE }
 -- Fixed locations for reforge NPCs whose name must NOT live in STORE_FIXED_NPCS. The storage module
 -- iterates STORE_FIXED_NPCS by nearby-mob name (any mob named "???" would match and pollute the Storage
--- panel), and the same physical NPC already serves a separate Storage role as 'Aurix' (Imperial cards).
--- Keeping the reforge location here keeps the two features fully separated.
-RF_NPC_FIXED = { ['???'] = { zone = 243, id = 17772865, index = 321 } }
+-- panel). Share the built-in trade target with Storage, independent of any user-learned aliases.
+RF_NPC_FIXED = { ['???'] = STORE_DEFAULTS.Aurix }
 -- Per-NPC trade-confirm option (the 0x05B option chosen on the menu that opens right after the 0x036
 -- trade). Most NPCs confirm with option 0; Coelestrox's menu (0x1C) confirms the reforge with option 1.
 RF_TRADE_OPTION = { Coelestrox = 1 }

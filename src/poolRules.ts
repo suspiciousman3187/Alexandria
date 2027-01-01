@@ -116,8 +116,52 @@ export function removeRuleFromChar(name: string, kind: 'lot' | 'pass' | 'drop', 
   if (!r) return;
   const lc = itemName.toLowerCase();
   if (!r[kind].some((x) => x.toLowerCase() === lc)) return;
-  commit({ ...store, [name]: { ...r, [kind]: r[kind].filter((x) => x.toLowerCase() !== lc) } });
+  const next: PoolRules = { ...r, [kind]: r[kind].filter((x) => x.toLowerCase() !== lc) };
+  if (kind === 'lot') next.lotQty = dropQty(r.lotQty, lc);
+  commit({ ...store, [name]: next });
 }
+
+const findName = (list: string[], lc: string) => list.find((x) => x.toLowerCase() === lc);
+function dropQty(q: Record<string, number> | undefined, lc: string): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const [k, v] of Object.entries(q ?? {})) if (k.toLowerCase() !== lc) out[k] = v;
+  return out;
+}
+
+export function setLotChars(itemName: string, chars: string[], keep?: number) {
+  const lc = itemName.toLowerCase();
+  const want = new Set(chars);
+  const next: Store = { ...store };
+  for (const name of new Set([...Object.keys(store), ...chars])) {
+    if (!name) continue;
+    const r = next[name] ?? emptyRules();
+    const has = findName(r.lot, lc);
+    if (want.has(name) && !has) {
+      const q = { ...(r.lotQty ?? {}) };
+      if (keep != null && keep > 0) q[itemName] = keep;
+      next[name] = { ...r, lot: [...r.lot, itemName], lotQty: q };
+    } else if (!want.has(name) && has) {
+      next[name] = { ...r, lot: r.lot.filter((x) => x.toLowerCase() !== lc), lotQty: dropQty(r.lotQty, lc) };
+    }
+  }
+  commit(next);
+}
+
+export function setLotKeep(itemName: string, keep: number | undefined, only?: string) {
+  const lc = itemName.toLowerCase();
+  const next: Store = { ...store };
+  for (const [name, r] of Object.entries(store)) {
+    if (only && name !== only) continue;
+    const has = findName(r.lot, lc);
+    if (!has) continue;
+    const q = dropQty(r.lotQty, lc);
+    if (keep != null && keep > 0) q[has] = Math.floor(keep);
+    next[name] = { ...r, lotQty: q };
+  }
+  commit(next);
+}
+
+export function removeLotItem(itemName: string) { setLotChars(itemName, []); }
 
 export function usePassOnLot(): boolean {
   return useSyncExternalStore((cb) => { subs.add(cb); return () => subs.delete(cb); }, () => passOnLot, () => passOnLot);

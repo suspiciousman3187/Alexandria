@@ -21,7 +21,7 @@ function ItemSearch({ items, value, onChange, onPick, count, onCount }: { items:
   const matches = useMemo(() => {
     const s = value.trim().toLowerCase();
     if (!s) return [];
-    return items.filter((it) => itemNameMatches(it.id, it.n, s)).slice(0, 8);
+    return items.filter((it) => itemNameMatches(it.id, it.n, s));
   }, [value, items]);
   return (
     <div>

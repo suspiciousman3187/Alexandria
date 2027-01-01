@@ -21,3 +21,7 @@ scripts/
 devlog.txt
 Auctioneer-main
 SortieMeds/
+
+addon/*.zip
+*.key
+.env*

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { convertFileSrc } from '@tauri-apps/api/core';
-import { useKnownCharacters, useAvailableIcons, requestIcons, slipStore, slipRetrieve, moveItem, inTauri, type Slip, type PorterProgress } from './bridge';
+import { useKnownCharacters, useAvailableIcons, requestIcons, slipStore, slipRetrieve, moveItem, type Slip, type PorterProgress } from './bridge';
+import { IconInner } from './atlasIcon';
 import { useItemCard } from './ItemTooltip';
 import { itemNameMatches, nameMatches } from './itemNames';
 import { useJobFilter, JobFilterSelect } from './jobFilter';
@@ -37,12 +37,10 @@ function Icon({ id, n, assets, count, onClick, title, selected, match }: { id: n
     onMouseEnter: (e: ReactMouseEvent<HTMLElement>) => { if (id > 0) card?.hoverOpen({ id, n, c: count }, e.currentTarget.getBoundingClientRect(), e.currentTarget); },
     onMouseLeave: () => card?.hoverHide(),
   };
-  const [broken, setBroken] = useState(false);
-  const ready = useAvailableIcons().has(id);
-  const src = ready && assets && inTauri ? convertFileSrc(`${assets}/icon_${id}.bmp`) : null;
+  const bmpHas = useAvailableIcons().has(id);
   const inner = (
     <>
-      {src && !broken ? <img src={src} alt="" onError={() => setBroken(true)} className="w-8 h-8 object-contain" /> : <span className="text-[9px] text-fg-4 px-0.5 text-center leading-tight">{n.slice(0, 4)}</span>}
+      <div className="w-8 h-8 grid place-items-center"><IconInner id={id} size={32} name={n} assets={assets} bmpHas={bmpHas} /></div>
       {count != null && count > 1 && <span className="absolute bottom-0 right-0.5 text-[9px] font-bold text-fg-2 tabular-nums drop-shadow">{count}</span>}
       {selected && (
         <span className="absolute inset-0 bg-accent/20 grid place-items-center">

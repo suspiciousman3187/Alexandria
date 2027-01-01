@@ -8,7 +8,6 @@ use std::sync::{Mutex, OnceLock};
 use tauri::{AppHandle, Emitter};
 
 mod ahsearch;
-mod sage_feed;
 
 const BOX_PORT: u16 = 24233;
 static CONN_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -610,7 +609,6 @@ pub fn run() {
                 )?;
             }
             start_box_server(app.handle().clone());
-            sage_feed::start(app.handle().clone());
             start_focus_watcher(app.handle().clone());
             let _ = setup_tray(app.handle());
             // Force a high-res window icon. Tauri's default_window_icon resolves to a small (32px) source,
@@ -641,8 +639,6 @@ pub fn run() {
             http_get,
             ahsearch::ah_history,
             ahsearch::ah_category,
-            sage_feed::sage_pool_prices,
-            sage_feed::sage_send,
             set_pool_focus_follow,
         ])
         .on_window_event(|window, event| {

@@ -199,8 +199,8 @@ export function useResupplyDone() {
         unfinished.current = new Set();
         for (const c of getKnownCharacters()) {
           if (!(c.online && c.conn != null)) continue;
-          if (leftN === 0) axEcho(c.conn, `[Alexandria] Curio restock complete on all ${n} character${n === 1 ? '' : 's'}.`);
-          else axEcho(c.conn, `[Alexandria] Curio restock: ${n - leftN}/${n} done; still retrying ${leftN}.`);
+          if (leftN === 0) axEcho(c.conn, `Curio restock complete on all ${n} character${n === 1 ? '' : 's'}.`);
+          else axEcho(c.conn, `Curio restock: ${n - leftN}/${n} done; still retrying ${leftN}.`);
         }
       }, 6000); // > the addon's 5s retry cooldown, so a self-healing retry re-activates before we summarize
     }

@@ -4,23 +4,20 @@ import { useKnownCharacters, useAvailableIcons, dboxOpen, dboxClose, dboxTake, d
 import { IconInner } from './atlasIcon';
 import { useItemHover } from './ItemTooltip';
 import { itemNameMatches } from './itemNames';
-import { CharacterSelect, Segmented, Stepper, GilInput, BagTag, SearchInput, Toggle } from './ui';
+import { CharacterSelect, Segmented, Stepper, GilInput, BagTag, SearchInput, Toggle, Button } from './ui';
 import { Modal, Collapse, Popover } from './overlay';
 import { GilIcon } from './GilIcon';
 import { useStickyChar, useSticky } from './sticky';
 import { useSettings } from './settings';
 import { useAnon } from './anonymize';
 import { OpCard } from './OpCard';
+import { accountOf, accountRelation, useAccounts } from './accounts';
 import { ALWAYS_BAGS, MOG_ONLY_BAGS as MOG_BAGS, FLAG_RARE, FLAG_NOSEND, FLAG_POLSEND } from './bagConstants';
 
 const NO_SEND = FLAG_NOSEND;
 const isPolSend = (it: InvItem) => ((it.f ?? 0) & FLAG_POLSEND) !== 0;
-// Augmented gear is bound to the character once augments are applied -- it can no longer
-// be mailed even if the base item is sendable. Exclude anything carrying augments. When `pol`
-// is on, an item flagged Can-Send-POL is offered even though it is Rare/Ex (No-Delivery) -- the
-// server permits it ONLY to characters on the same POL account, and bounces it back otherwise.
 const sendable = (it: InvItem, pol: boolean) => {
-  if (it.aug && it.aug.length > 0) return false;
+  if (it.aug && it.aug.length > 0) return pol;
   if (!((it.f ?? 0) & NO_SEND)) return true;
   return pol && isPolSend(it);
 };
@@ -160,6 +157,7 @@ type Picked = { key: string; id: number; bag: number; slot: number; n: string; m
 
 function RecipientCombo({ value, onChange, chars }: { value: string; onChange: (v: string) => void; chars: KnownChar[] }) {
   const anon = useAnon();
+  const { accounts } = useAccounts();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const matches = useMemo(() => {
@@ -190,6 +188,7 @@ function RecipientCombo({ value, onChange, chars }: { value: string; onChange: (
             >
               <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${c.online ? 'bg-emerald-400' : 'bg-fg-4'}`} />
               <span className="truncate">{anon(c.name)}</span>
+              <span className="ml-auto shrink-0 max-w-[45%] truncate text-[10px] text-fg-4">{accountOf(accounts, c.name)?.name}</span>
             </button>
           ))}
         </Popover>
@@ -204,6 +203,15 @@ function MailModal({ char, recipients, iconSet, onClose }: { char: KnownChar; re
   const [q, setQ] = useState('');
   const [polSend, setPolSend] = useSticky('dbox.polsend', false);
   const [picked, setPicked] = useState<Picked[]>([]);
+  const { accounts } = useAccounts();
+  const home = accountOf(accounts, char.name);
+  const relation = accountRelation(accounts, char.name, target.trim());
+  const allowPol = relation === 'same' || (relation === 'unknown' && polSend);
+  const mates = useMemo(() => recipients.filter((c) => c.name !== char.name && accountRelation(accounts, char.name, c.name) === 'same'), [recipients, accounts, char.name]);
+  const ordered = useMemo(() => [...mates, ...recipients.filter((c) => !mates.includes(c))], [mates, recipients]);
+  useEffect(() => {
+    if (!allowPol) setPicked((p) => (p.some((x) => x.pol) ? p.filter((x) => !x.pol) : p));
+  }, [allowPol]);
   const haveGil = char.gil ?? 0;
   const gilCap = Math.min(GIL_MAIL_CAP, haveGil);
   const [gilAmt, setGilAmt] = useState(0);
@@ -232,15 +240,16 @@ function MailModal({ char, recipients, iconSet, onClose }: { char: KnownChar; re
       if (!reachableBag(bag.id, nomadOk, mog)) continue;
       const items = [];
       for (const it of bag.items) {
-        if (!sendable(it, polSend)) continue;
+        if (!sendable(it, allowPol)) continue;
         if (s && !itemNameMatches(it.id, it.n, s)) continue;
-        items.push({ id: it.id, bag: bag.id, bagName: bag.b, slot: it.s, n: it.n, c: it.c, pol: polSend && isPolSend(it) && !!((it.f ?? 0) & NO_SEND) });
+        const sameAccountOnly = (!!it.aug && it.aug.length > 0) || (isPolSend(it) && !!((it.f ?? 0) & NO_SEND));
+        items.push({ id: it.id, bag: bag.id, bagName: bag.b, slot: it.s, n: it.n, c: it.c, pol: allowPol && sameAccountOnly });
       }
       if (items.length) out.push({ id: bag.id, name: bag.b, items });
     }
     out.sort((a, b) => bagPickRank(a.id) - bagPickRank(b.id));
     return out;
-  }, [char.inv, char.mog, nomadOk, q, polSend]);
+  }, [char.inv, char.mog, nomadOk, q, allowPol]);
   const poolCount = useMemo(() => groups.reduce((n, g) => n + g.items.length, 0), [groups]);
 
   const pickedKeys = useMemo(() => new Set(picked.map((p) => p.key)), [picked]);
@@ -277,7 +286,18 @@ function MailModal({ char, recipients, iconSet, onClose }: { char: KnownChar; re
           </div>
 
           <div className="shrink-0 px-4 pt-3 flex flex-col gap-2">
-            <RecipientCombo value={target} onChange={setTarget} chars={recipients} />
+            <RecipientCombo value={target} onChange={setTarget} chars={ordered} />
+            {mates.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 max-h-24 overflow-y-auto">
+                <span className="text-[11px] text-fg-4">Same account:</span>
+                {mates.map((c) => (
+                  <Button key={c.name} size="sm" active={c.name.toLowerCase() === target.trim().toLowerCase()} onClick={() => setTarget(c.name)}>
+                    <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${c.online ? 'bg-emerald-400' : 'bg-fg-4'}`} />
+                    {anon(c.name)}
+                  </Button>
+                ))}
+              </div>
+            )}
             <SearchInput
               value={q}
               onChange={setQ}
@@ -285,13 +305,21 @@ function MailModal({ char, recipients, iconSet, onClose }: { char: KnownChar; re
               placeholder="Search items to send…"
               className="bg-field border border-line rounded-md px-3 py-1.5 text-xs text-fg-2 placeholder-fg-4 outline-none focus:border-accent/50 transition-colors"
             />
-            <div className={`flex items-start gap-2 rounded-md border px-2.5 py-2 transition-colors ${polSend ? 'border-amber-500/50 bg-amber-500/10' : 'border-line bg-field/40'}`}>
-              <div className="min-w-0 flex-1">
-                <div className={`text-[13px] font-semibold ${polSend ? 'text-amber-300' : 'text-fg-2'}`}>Enable POLSendable Items</div>
-                <div className={`text-[12px] leading-snug ${polSend ? 'text-amber-300' : 'text-fg-4'}`}>Allows sending of POLSendable items. WARNING: This will only work with items sent to characters on the same POL account as the sender. USE CAREFULLY!</div>
+            {relation === 'unknown' ? (
+              <div className={`flex items-start gap-2 rounded-md border px-2.5 py-2 transition-colors ${polSend ? 'border-amber-500/50 bg-amber-500/10' : 'border-line bg-field/40'}`}>
+                <div className="min-w-0 flex-1">
+                  <div className={`text-[13px] font-semibold ${polSend ? 'text-amber-300' : 'text-fg-2'}`}>Enable POLSendable Items</div>
+                  <div className={`text-[12px] leading-snug ${polSend ? 'text-amber-300' : 'text-fg-4'}`}>Allows sending of POLSendable items. WARNING: This will only work with items sent to characters on the same POL account as the sender. USE CAREFULLY!</div>
+                </div>
+                <div className="shrink-0 pt-0.5"><Toggle on={polSend} onChange={setPolSend} /></div>
               </div>
-              <div className="shrink-0 pt-0.5"><Toggle on={polSend} onChange={setPolSend} /></div>
-            </div>
+            ) : (
+              <div className={`rounded-md border px-2.5 py-2 text-[12px] leading-snug ${relation === 'same' ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300' : 'border-line bg-field/40 text-fg-3'}`}>
+                {relation === 'same'
+                  ? `Same account (${home?.name}). POLSendable items are included.`
+                  : 'Different account. POLSendable items are hidden because they can only go to the same POL account.'}
+              </div>
+            )}
             {haveGil > 0 && (
               <div className="flex items-center gap-2 rounded-md border border-line bg-field/40 px-2.5 py-1.5">
                 <GilIcon size={22} />

@@ -186,7 +186,6 @@ export default function TagBuilderView() {
   const catOptions = useMemo(() => ['All', ...AH_CATEGORY_TREE.map((g) => g.top)], []);
   const untaggedCount = useMemo(() => myItems.reduce((n, it) => n + (assign[it.id]?.length ? 0 : 1), 0), [myItems, assign]);
 
-  const CAP = 2000;
   const shown = useMemo<Row[]>(() => {
     const s = q.trim().toLowerCase();
     let base: Row[];
@@ -198,7 +197,7 @@ export default function TagBuilderView() {
     } else if (source === 'all') {
       if (s.length < 2) return [];
       base = []; const seen = new Set<number>();
-      for (const it of db) { if (seen.has(it.id) || !itemNameMatches(it.id, it.n, s)) continue; seen.add(it.id); base.push({ id: it.id, n: it.n }); if (base.length >= CAP) break; }
+      for (const it of db) { if (seen.has(it.id) || !itemNameMatches(it.id, it.n, s)) continue; seen.add(it.id); base.push({ id: it.id, n: it.n }); }
     } else {
       base = s ? myItems.filter((it) => nameMatches(it.n, s)) : myItems;
     }
@@ -207,8 +206,7 @@ export default function TagBuilderView() {
     return base;
   }, [filter, source, q, catTop, myItems, db, acMap, assign, nameById]);
 
-  const capped = shown.length > CAP;
-  const view = capped ? shown.slice(0, CAP) : shown;
+  const view = shown;
   const allSelected = view.length > 0 && view.every((r) => sel.has(r.id));
   const selArr = useMemo(() => [...sel], [sel]);
   const tagsOnSel = useMemo(() => (sel.size === 0 ? [] : tags.filter((t) => selArr.some((id) => (assign[id] ?? []).includes(t.id)))), [tags, selArr, assign, sel.size]);

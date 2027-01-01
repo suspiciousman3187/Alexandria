@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { useSyncExternalStore, useEffect, useMemo } from 'react';
-import { appDataPath, inTauri, broadcastBoxCommand, useBoxes } from './bridge';
+import { appDataPath, inTauri, broadcastBoxConfig, useBoxes } from './bridge';
 
 // User-tunable pacing (seconds) for the bazaar SCAN. The random ones use base + up to `jitter` extra, so a
 // human-like spread. Pushed to the addon (bzdelays command); defaults mirror the addon's built-in values.
@@ -70,7 +70,7 @@ export function useBazaarDelays(): BazaarDelays {
 }
 
 export function broadcastBazaarDelays(c: BazaarDelays): Promise<number> {
-  return broadcastBoxCommand(JSON.stringify({
+  return broadcastBoxConfig('bzdelays', JSON.stringify({
     cmd: 'bzdelays',
     open_b: c.examineOpen.base, open_j: c.examineOpen.jitter,
     collect_stocked: c.collectStocked, collect_empty: c.collectEmpty,

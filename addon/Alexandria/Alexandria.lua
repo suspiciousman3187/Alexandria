@@ -1,6 +1,6 @@
 _addon.name = 'Alexandria'
 _addon.author = 'Noirblanc'
-_addon.version = '0.0.35'
+_addon.version = '0.0.37'
 _addon.commands = {'alexandria', 'alex', 'ax'}
 
 local socket = require('socket')
@@ -31,16 +31,6 @@ local RETRY_MAX = 15.0
 local CONN_TIMEOUT = 3.0
 local rx = ''
 local txbuf = ''
--- Sage master-overlay fan-out: a SECOND socket teeing our frames to Sage (127.0.0.1:2027) and reading pool
--- commands back through the SAME dispatch(). Globals (not locals) to stay clear of Lua's 200-local limit.
-SAGE_HOST = '127.0.0.1'
-SAGE_PORT = 2027
-SAGE_RETRY = 5.0
-sage_conn = nil
-sage_connected = false
-sage_rx = ''
-sage_txbuf = ''
-sage_last_try = 0
 mem_log_on = false
 mem_sample_t = 0
 mem_log_interval = 600
@@ -103,6 +93,8 @@ shop_sell_list = {}
 shop_autosell = false
 sell_anywhere = false
 shop_session = false
+shop_npc_id = nil
+shop_open_pos = nil   -- player x,y captured when a shop opened; falls back for the walk-away check when the NPC id was not caught
 auto_pending = false   -- an inventory change's auto-actions (sell/sort/drop) were deferred because the world wasn't ready; run them once it settles
 loaded_since = 0    -- os.clock() when the client first became fully in-world (0 while loading); buffer counts from HERE
 AUTO_SETTLE = 15    -- seconds fully-in-world before ANY auto packet action fires, so nothing injects during/just after a load
@@ -166,6 +158,7 @@ npc_watch = {}
 experimental_features = false
 nomad_near = false
 last_open_zone = 0
+MOG_GARDEN_ZONE = 280   -- reports mog_house=true but has no AH / delivery counter, so no mog-house service relay applies here
 fixed_near = {}
 fixed_near_key = ''
 fixed_near_dirty = false
@@ -233,6 +226,8 @@ local icon_dir = windower.addon_path .. 'data/assets'
 local icon_prefix = icon_dir .. '/icon_'
 local icon_queue = {}
 local icon_drain_t = 0
+icons_dirty = false
+icon_ready_t = 0
 icon_bulk = false
 icon_bulk_total = 0
 icon_bulk_t = 0
@@ -241,10 +236,28 @@ if icon_ok and windower.dir_exists and not windower.dir_exists(icon_dir) then
     windower.create_dir(icon_dir)
 end
 
+icon_have = nil
+function icon_known(id, noprobe)
+    if not icon_have then
+        icon_have = {}
+        local ok, files = pcall(windower.get_dir, icon_dir)
+        if ok and type(files) == 'table' then
+            for _, fname in pairs(files) do
+                local n = type(fname) == 'string' and tonumber(fname:match('^icon_(%d+)%.bmp$'))
+                if n then icon_have[n] = true end
+            end
+        end
+    end
+    if icon_have[id] then return true end
+    if noprobe then return false end
+    if windower.file_exists and windower.file_exists(icon_prefix .. id .. '.bmp') then icon_have[id] = true return true end
+    return false
+end
+
 local function queue_icon(id)
     if not icon_ok or not id or id == 0 then return end
     if icon_queue[id] then return end
-    if windower.file_exists and windower.file_exists(icon_prefix .. id .. '.bmp') then return end
+    if icon_known(id) then return end
     icon_queue[id] = true
 end
 
@@ -290,6 +303,20 @@ local function enqueue_fast(fn) move_queue[#move_queue + 1] = fn end
 ORG_MOVE_DELAY = 0.25
 org_move_queue = {}
 org_move_t = 0
+org_stack_pending = {}  -- dest bag -> a stack_items reclaim is already queued; avoids double-stacking
+-- One Organize click should finish the job. A pass can only move what fits in storage right now;
+-- stacking what it just stored frees more slots, so the addon re-plans after each pass settles and
+-- repeats until a pass moves nothing (fully organized) or the safety cap is hit.
+org_autoloop_left = 0
+org_want_replan = false
+org_replan_at = 0
+-- The whole auto-loop reports to the desktop as ONE organize: active stays true across passes (so the
+-- completion report pops only when the chain truly ends), move indices and totals accumulate, and each
+-- pass after the first appends to the plan instead of replacing it.
+org_chaining = false
+org_index_base = 0
+org_chain_total = 0
+org_chain_done = 0
 function enqueue_org(fn) org_move_queue[#org_move_queue + 1] = fn end
 
 drop_q = {}
@@ -315,7 +342,9 @@ local pool = {}
 local pool_dirty = false
 local pool_dirty_at = 0
 local pool_rules = { lot = {}, pass = {}, drop = {} }
-pool_lotqty = {}   -- item id -> target held count; auto-lot stops once resupply_count(id) reaches it
+pool_lotqty = {}
+autolot_award = {}
+pool_recheck_at = nil
 pool_pass_on_lot = false
 pool_pass_rare_owned = false -- auto-pass a Rare item you already own (can't lot it again); desktop toggle, default OFF
 pool_autolot_on = true -- master switch for acting on the lot list; toggled by desktop or //ax autolot
@@ -401,7 +430,6 @@ end
 local TXBUF_MAX = 524288
 local function queue_send(data)
     if data and #txbuf < TXBUF_MAX then txbuf = txbuf .. data end
-    if data and sage_connected and #sage_txbuf < TXBUF_MAX then sage_txbuf = sage_txbuf .. data end
 end
 
 function ah_extract_all_icons()
@@ -409,8 +437,7 @@ function ah_extract_all_icons()
     local n = 0
     for id in pairs(res.items) do
         local i = tonumber(id)
-        if i and i > 0 and not icon_queue[i]
-            and not (windower.file_exists and windower.file_exists(icon_prefix .. i .. '.bmp')) then
+        if i and i > 0 and not icon_queue[i] and not icon_known(i, true) then
             icon_queue[i] = true
             n = n + 1
         end
@@ -454,7 +481,7 @@ local function build_self(kind)
         '"assets":"' .. esc(icon_dir) .. '"',
         '"apath":"' .. esc(windower.addon_path) .. '"',
         '"av":"' .. esc(_addon.version) .. '"',
-        '"atah":' .. ((ah_at_ah(zone_id) or (info and info.mog_house and ah_at_ah(last_open_zone))) and 'true' or 'false'),
+        '"atah":' .. ((ah_at_ah(zone_id) or (info and info.mog_house and zone_id ~= MOG_GARDEN_ZONE and ah_at_ah(last_open_zone))) and 'true' or 'false'),
         '"in_town":' .. (TOWN_ZONES[zone_id] and 'true' or 'false'),
         '"server":"' .. esc(server_name) .. '"',
         '"gil":' .. tostring(gil),
@@ -697,6 +724,42 @@ function slip_cache_save()
     if f then f:write(enc); f:close() end
 end
 
+slip_rev_map = nil
+function slip_id_for_item(id)
+    if not slips_ok then return nil end
+    if not slip_rev_map then
+        slip_rev_map = {}
+        for _, slip_id in ipairs(slips_lib.storages) do
+            local lst = slips_lib.items[slip_id]
+            if lst then for _, iid in ipairs(lst) do if slip_rev_map[iid] == nil then slip_rev_map[iid] = slip_id end end end
+        end
+    end
+    return slip_rev_map[id]
+end
+
+function slip_signature()
+    if not slips_ok then return 0 end
+    if not slip_rev_map then slip_id_for_item(0) end
+    local h = 5381
+    for bag_id in pairs(res.bags) do
+        local items = windower.ffxi.get_items(bag_id)
+        if type(items) == 'table' then
+            for s = 1, (items.max or 0) do
+                local it = items[s]
+                if it and it.id and it.id ~= 0 and (slip_rev_map[it.id] or slips_lib.items[it.id]) then
+                    local c = it.count or 0
+                    h = (h * 131 + bag_id * 97 + s * 7 + it.id + c) % 2147483647
+                    local ext = it.extdata
+                    if ext and c <= 1 then
+                        for i = 1, #ext do h = (h * 131 + ext:byte(i)) % 2147483647 end
+                    end
+                end
+            end
+        end
+    end
+    return h
+end
+
 local function build_slips()
     if not slips_ok then return '{"t":"slips","slips":[]}\n' end
     slip_cache_load()
@@ -711,7 +774,7 @@ local function build_slips()
                 local it = items[s]
                 if it and it.id and it.id ~= 0 then
                     if slips_lib.items[it.id] then slip_bag[it.id] = bag.id end
-                    local sid = slips_lib.get_slip_id_by_item_id(it.id)
+                    local sid = slip_id_for_item(it.id)
                     -- Only offer gear that is actually free to store: skip equipped (5) / bazaared (25) pieces,
                     -- which the game refuses to move anyway. Without this the count and Store-for-job list
                     -- include the gear you are wearing.
@@ -786,6 +849,7 @@ local PO_ZONES = {
     [26] = 621, [50] = 959, [53] = 330, [80] = 661, [87] = 603, [94] = 525, [231] = 874,
     [235] = 547, [240] = 870, [245] = 10106, [247] = 138, [248] = 1139, [249] = 338,
     [250] = 309, [252] = 246, [256] = 43, [280] = 802,
+    [279] = 13, [298] = 13,
 }
 po_state = 0
 po_store = {}
@@ -875,7 +939,7 @@ local function po_find_porter_items(bag)
     local filter = next(po_store) and po_store or nil
     for _, item in ipairs(windower.ffxi.get_items(bag)) do
         if item.id ~= 0 and item.status == 0 then
-            local slip_id = slips_lib.get_slip_id_by_item_id(item.id)
+            local slip_id = slip_id_for_item(item.id)
             if slip_id and not slips_lib.player_has_item(item.id) and
                 (not filter or filter[item.id]) and not po_retrieve[item.id] and
                 (slip_id ~= slips_lib.storages[13] and item.extdata:byte(1) ~= 2 or item.extdata:byte(2) % 0x80 >= 0x40 and item.extdata:byte(12) >= 0x80) then
@@ -1030,7 +1094,15 @@ end
 
 function po_incoming(id, data)
     if id == 0x034 and po_state == 1 then
-        return po_check_event(data)
+        local handled = po_check_event(data)
+        if po_state == 1 then
+            local zone_id, menu_id = data:unpack('H2', 0x2A + 1)
+            po_state = 0; po_last_update = nil
+            po_retrieve = {}; po_store = {}; po_storing = false
+            po_progress_done()
+            alex_chat(207, ('[Alexandria] Porter Moogle menu not recognized (zone %d, menu %d)'):format(zone_id, menu_id), 'error')
+        end
+        return handled
     elseif id == 0x05C and po_state == 2 then
         po_check_event(windower.packets.last_incoming(0x34), data)
     elseif id == 0x052 and po_state ~= 0 then
@@ -1064,7 +1136,7 @@ function po_run_store(ids)
     for _, id in ipairs(ids) do
         local n = tonumber(id)
         need[n] = true
-        local sid = slips_lib.get_slip_id_by_item_id(n)
+        local sid = slip_id_for_item(n)
         if sid then need[sid] = true end
     end
     po_start_progress('store', ids)
@@ -1082,7 +1154,7 @@ function po_run_retrieve(ids)
     if po_busy() then alex_chat(207, '[Alexandria] Porter busy, try again in a moment', 'error') return end
     local need = {}
     for _, id in ipairs(ids) do
-        local sid = slips_lib.get_slip_id_by_item_id(tonumber(id))
+        local sid = slip_id_for_item(tonumber(id))
         if sid then need[sid] = true end
     end
     po_start_progress('retrieve', ids)
@@ -1102,20 +1174,65 @@ function build_porter()
         ',"op":"' .. po_progress.op .. '","total":' .. po_progress.total .. ',"done":' .. po_progress.done .. '}\n'
 end
 
+AUTOLOT_BAGS = { 0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 }
+function autolot_held(id)
+    local n = 0
+    for _, bag in ipairs(AUTOLOT_BAGS) do
+        local items = windower.ffxi.get_items(bag)
+        if type(items) == 'table' then
+            for s = 1, (items.max or 80) do
+                local it = items[s]
+                if type(it) == 'table' and it.id == id then n = n + (it.count or 0) end
+            end
+        end
+    end
+    return n
+end
+
+function autolot_incoming(id, held, skip_index)
+    local me = (windower.ffxi.get_player() or {}).id
+    local n = 0
+    for idx, p in pairs(pool) do
+        if idx ~= skip_index and p and p.id == id and my_lotted[idx] and (p.lead == nil or p.lead == 0 or p.lead == me) then n = n + 1 end
+    end
+    local a = autolot_award[id]
+    if a then
+        if held >= a.want or os.clock() - a.t > 10 then autolot_award[id] = nil
+        else n = n + (a.want - held) end
+    end
+    return n
+end
+
+function pool_recheck_soon(delay)
+    local at = os.clock() + (delay or 0.3)
+    if not pool_recheck_at or at < pool_recheck_at then pool_recheck_at = at end
+end
+
 local function pool_check(index, id)
+    local slot = pool[index]
+    if my_lotted[index] or (slot and slot.acted) then return end
     local r = pool_rules
     if (r.drop[id] or r.pass[id]) and not r.lot[id] then
         enqueue_pool(index, 'pass')
     elseif r.lot[id] then
         if not pool_autolot_on then return end
-        if resupply_is_rare(id) and resupply_count(id) >= 1 then
+        local cap = pool_lotqty[id]
+        local rare = resupply_is_rare(id)
+        if cap or rare then
+            if loaded_since == 0 or os.clock() - loaded_since < 5 then pool_recheck_soon(1.0) return end
+        end
+        local held = (cap or rare) and autolot_held(id) or 0
+        if rare and held >= 1 then
             -- You already own this Rare item, so the game won't let you lot it again. With the desktop toggle
             -- on, auto-pass it to clear your pool slot instead of leaving it sitting there un-acted (That one
             -- guy's request). Default OFF: without the toggle we just stop lotting, as before.
             if pool_pass_rare_owned then enqueue_pool(index, 'pass') end
             return
         end
-        if pool_lotqty[id] and resupply_count(id) >= pool_lotqty[id] then return end -- quantity target reached; stop lotting
+        if cap then
+            if held >= cap then enqueue_pool(index, 'pass') return end
+            if held + autolot_incoming(id, held, index) >= cap then return end
+        end
         local inv = windower.ffxi.get_bag_info(0)
         if inv and (inv.max - inv.count) > 1 then
             enqueue_pool(index, 'lot')
@@ -1312,6 +1429,7 @@ end
 
 -- Resolve one name entry to item ids. A '*' makes it a wildcard that matches
 -- every item whose English name fits, e.g. 'Toolbag (*' or 'Frayed Sack*'.
+glob_ids_cache = {}
 local function ids_for_name_entry(nm)
     local low = tostring(nm):lower()
     if not low:find('*', 1, true) then
@@ -1322,12 +1440,15 @@ local function ids_for_name_entry(nm)
         if all and #all > 0 then return all end
         return {}
     end
+    local hit = glob_ids_cache[low]
+    if hit then return hit end
     local pat = name_glob_to_pattern(low)
     local out = {}
     for id, item in pairs(res.items) do
         local n = item.en and item.en:lower()
         if n and n:match(pat) then out[#out + 1] = id end
     end
+    glob_ids_cache[low] = out
     return out
 end
 
@@ -1404,6 +1525,7 @@ end
 function enqueue_pool(index, action)
     if pool_queued[index] then return end
     if action == 'lot' then my_lotted[index] = true end
+    if pool[index] then pool[index].acted = action end
     pool_queued[index] = true
     pool_q[#pool_q + 1] = { index = index, action = action }
 end
@@ -1475,7 +1597,7 @@ function scan_drops(names)
     if not next(names) then return end
     local inv = windower.ffxi.get_items(0)
     if not inv then return end
-    local selling = ((shop_session and shop_autosell) or (sell_anywhere and in_town())) and next(shop_sell_list) ~= nil
+    local selling = ((shop_session and shop_autosell) or sell_anywhere_ok()) and next(shop_sell_list) ~= nil
     for slot = 1, (inv.max or 80) do
         local it = inv[slot]
         if type(it) == 'table' and it.id and it.id > 0 then
@@ -1894,14 +2016,14 @@ end
 function ah_usable()
     if ah_at_ah() then return true end
     local info = windower.ffxi.get_info()
-    if info and info.mog_house and ah_at_ah(last_open_zone) then return true end
+    if info and info.mog_house and info.zone ~= MOG_GARDEN_ZONE and ah_at_ah(last_open_zone) then return true end
     return false
 end
 
 function dbox_allowed()
     if ah_at_ah() then return true end
     local info = windower.ffxi.get_info()
-    if info and info.mog_house then return true end
+    if info and info.mog_house and info.zone ~= MOG_GARDEN_ZONE then return true end
     local z = info and info.zone
     return z ~= nil and NOMAD_ZONES[z] == true
 end
@@ -2603,7 +2725,7 @@ local function shop_do_sell(id, slot, qty, force)
     -- never sets shop_session, yet the direct-sell must still fire. It is a controlled, user-started run that
     -- only sells the item it is converting, so it is exempt from the open-shop gate (restores pre-gate behavior
     -- -- the gate silently blocked every convert-sell unless the user had separately opened a vendor shop).
-    if not (force or shop_session or (sell_anywhere and in_town())) then return end
+    if not (force or shop_session or sell_anywhere_ok()) then return end
     pcall(windower.packets.inject_outgoing, 0x84, string.char(0x84, 0x06, 0, 0) .. le4(qty) .. le2(id) .. string.char(slot, 0))
     pcall(windower.packets.inject_outgoing, 0x85, string.char(0x85, 0x04, 0, 0, 1, 0, 0, 0))
 end
@@ -2794,7 +2916,7 @@ STORE_COFFER_KEYS[#STORE_COFFER_KEYS + 1] = SPKEY_ID
 
 STORE_DEFAULTS = {
     ['Isakoth']    = { zone = 235, id = 17739953, index = 177, items = { 8711 } },
-    ['Aurix']      = { zone = 243, id = 17772865, index = 321, items = { 9538, 9540, 9542 }, batch = 100 },  -- Rusted I. Card, Black. I. Card, Old I. Card (Ru'Lude Gardens; NPC also appears as "???")
+    ['Aurix']      = { zone = 243, id = 17772867, index = 323, items = { 9538, 9540, 9542 }, batch = 100 },  -- Rusted I. Card, Black. I. Card, Old I. Card (Ru'Lude Gardens; NPC also appears as "???")
     ['Greyson']    = { zone = 245, id = 17781000, index = 264, items = { 9277 } },
     ['Geosuke']    = { zone = 257, id = 17830144, index = 256, items = { 8798 } },  -- H-P Bayld
     ['Haggleblix'] = { zone = 147, id = 17379846, index = 518, items = { 1455 }, batch = 100 },
@@ -2822,6 +2944,10 @@ STORE_DEFAULTS = {
     ['Anomaly Expert'] = { zone = 257, id = 17830191, index = 303, items = { 3960, 3961, 3962, 8755, 8756, 8757 } },  -- Yggrete stones: Celadon, Zaffre, Alizarin, Phlox, Russet, Aster (Eastern Adoulin)
 }
 
+function store_old_aurix(e)
+    return e.zone == 243 and e.id == 17772865 and e.index == 321
+end
+
 function store_merge_entry(name, e)
     if type(e) ~= 'table' then return end
     local me = store_discovered[name]
@@ -2834,6 +2960,9 @@ function store_merge_entry(name, e)
     me.zone = me.zone or e.zone
     me.id = me.id or e.id
     me.index = me.index or e.index
+    if name == 'Aurix' and store_old_aurix(me) then
+        me.id, me.index = STORE_DEFAULTS.Aurix.id, STORE_DEFAULTS.Aurix.index
+    end
     if me.id and me.index and me.zone then
         if not STORE_FIXED_NPCS[name] then
             STORE_FIXED_NPCS[name] = { zone = me.zone, id = me.id, index = me.index, batch = me.batch }
@@ -2882,7 +3011,8 @@ function store_capture_commit(c, no_commit)
     local item_names = {}
     for _, iid in ipairs(item_ids) do item_names[#item_names + 1] = (res.items[iid] and res.items[iid].en) or ('item ' .. iid) end
     local saved, added = false, 0
-    if not no_commit and eid and eidx and #item_ids > 0 then
+    local cipher_npc = eid and CIPHER_NPC_IDS[eid] and true or false
+    if not no_commit and not cipher_npc and eid and eidx and #item_ids > 0 then
         local d = store_discovered[npcname]
         if type(d) ~= 'table' then d = { items = {} }; store_discovered[npcname] = d end
         d.zone, d.id, d.index = c.zone, eid, eidx
@@ -2904,7 +3034,7 @@ function store_capture_commit(c, no_commit)
             queue_send('{"t":"storelearn","npc":"' .. esc(npcname) .. '","zone":' .. c.zone .. ',"id":' .. eid .. ',"index":' .. eidx .. ',"items":[' .. table.concat(iparts, ',') .. ']' .. (d.batch and (',"batch":' .. d.batch) or '') .. '}\n')
         end
     end
-    return { npcname = npcname, eid = eid, eidx = eidx, item_names = item_names, primary = item_names[1] or 'no-item', saved = saved, added = added }
+    return { npcname = npcname, eid = eid, eidx = eidx, item_names = item_names, primary = item_names[1] or 'no-item', saved = saved, added = added, cipher = cipher_npc }
 end
 
 -- Write every user-discovered (non-builtin) storage NPC to one clean, shareable file.
@@ -2967,8 +3097,18 @@ store_debug = false
 function store_dbg(msg)
     if store_debug then alex_chat(160, '[store] ' .. msg, 'action') end
 end
+store_arr_memo = nil
+store_arr_memo_t = 0
+function store_mob_array()
+    local now = os.clock()
+    if store_arr_memo and now - store_arr_memo_t < 0.1 then return store_arr_memo end
+    store_arr_memo = windower.ffxi.get_mob_array()
+    store_arr_memo_t = now
+    return store_arr_memo
+end
+
 function store_live_npc(name)
-    local arr = windower.ffxi.get_mob_array()
+    local arr = store_mob_array()
     if not arr then return nil end
     for _, v in pairs(arr) do
         if type(v) == 'table' and v.name == name and v.id and v.id > 0 then return v.id, v.index, v.distance end
@@ -2997,7 +3137,7 @@ function store_find_npc(name)
     -- within trade range from the live mob array, in both modes. Bypasses the zone-gate /
     -- name-cache below so we never pin (and trade to) a far instance.
     if STORE_NEAREST_NAMES[name] then
-        local arr = windower.ffxi.get_mob_array()
+        local arr = store_mob_array()
         if not arr then return nil end
         local best_id, best_idx, best_d
         for _, v in pairs(arr) do
@@ -3010,19 +3150,31 @@ function store_find_npc(name)
     end
     local fx = STORE_FIXED_NPCS[name]
     if fx then
+        if store_old_aurix(fx) then return nil end
         if experimental_features then
             if store_last_zone == fx.zone then return fx.id, fx.index end
             return nil
         end
-        local m = windower.ffxi.get_mob_by_id(fx.id)
-        if m and m.distance and math.sqrt(m.distance) <= 6 then return fx.id, fx.index end
+        -- Resolve by id, then index, and measure distance from the player's own coords. Static
+        -- MassTrade NPCs (the Aurix/Relic "???" spot) frequently carry a nil mob.distance, so a
+        -- check that trusts m.distance never matches even standing on it. Mirrors rf_npc_near.
+        local m = fx.id and windower.ffxi.get_mob_by_id(fx.id)
+        if not m then m = fx.index and windower.ffxi.get_mob_by_index(fx.index) end
+        local me = windower.ffxi.get_mob_by_target('me')
+        if m and me and m.x and me.x then
+            local dx, dy = m.x - me.x, m.y - me.y
+            if (dx * dx + dy * dy) <= 36 then return fx.id, fx.index end
+        elseif m and m.distance and math.sqrt(m.distance) <= 6 then
+            return fx.id, fx.index
+        end
         return nil
     end
+    if name == '???' and store_last_zone == STORE_DEFAULTS.Aurix.zone then return nil end
     if experimental_features then
         local c = store_npc_cache[name]
         if c then return c.id, c.index end
     end
-    local arr = windower.ffxi.get_mob_array()
+    local arr = store_mob_array()
     if not arr then return nil end
     for _, v in pairs(arr) do
         if type(v) == 'table' and v.name == name and v.id and v.index and v.id > 0 then
@@ -3343,13 +3495,29 @@ function build_storezone()
     local parts = {}
     local bags = store_bags()
     local seen = {}
+    local counts = nil
+    local function count_of(id)
+        if not counts then
+            counts = {}
+            for _, bag in ipairs(bags) do
+                local inv = windower.ffxi.get_items(bag)
+                if type(inv) == 'table' then
+                    for sl = 1, (inv.max or 80) do
+                        local it = inv[sl]
+                        if type(it) == 'table' and it.id and it.status == 0 then counts[it.id] = (counts[it.id] or 0) + (it.count or 0) end
+                    end
+                end
+            end
+        end
+        return counts[id] or 0
+    end
     local function emit(npc, ids)
         if seen[npc] or not store_find_npc(npc) then return end
         seen[npc] = true
         local items = {}
         for _, id in ipairs(ids) do
             if id and res.items[id] then
-                items[#items + 1] = '{"id":' .. id .. ',"n":"' .. esc(res.items[id].en) .. '","c":' .. store_count(id, bags) .. '}'
+                items[#items + 1] = '{"id":' .. id .. ',"n":"' .. esc(res.items[id].en) .. '","c":' .. count_of(id) .. '}'
             end
         end
         local e = STORE_FIXED_NPCS[npc]
@@ -3362,7 +3530,7 @@ function build_storezone()
         emit(cat.npc, ids)
     end
     for name, d in pairs(store_discovered) do
-        if type(d) == 'table' and type(d.items) == 'table' then emit(name, d.items) end
+        if type(d) == 'table' and type(d.items) == 'table' and not (d.id and CIPHER_NPC_IDS[d.id]) then emit(name, d.items) end
     end
     -- Trust cipher NPC: only when standing at a known cipher NPC (live) and holding >=1 cipher. Keyed by
     -- the live mob name, so no NPC name has to be known ahead of time. kind=cipher tells the UI to show a
@@ -3600,7 +3768,7 @@ cipher_run = nil
 
 -- Nearest in-range (<=6y) live mob that is a known cipher NPC. Returns id, index, name.
 function cipher_find_npc()
-    local arr = windower.ffxi.get_mob_array()
+    local arr = store_mob_array()
     if not arr then return nil end
     local bid, bidx, bname, bd
     for _, v in pairs(arr) do
@@ -3865,6 +4033,22 @@ end
 
 -- force: an explicit user flush (//ax sellall) that must sell even with Auto-Sell In Towns off and no shop open.
 -- The caller has already confirmed the player is in a town or at a shop, so it's safe to bypass shop_do_sell's gate.
+function shop_npc_near()
+    local me = windower.ffxi.get_mob_by_target('me')
+    if not (me and me.x) then return false end
+    local mob = shop_npc_id and windower.ffxi.get_mob_by_id(shop_npc_id)
+    local at = (mob and mob.x) and mob or shop_open_pos
+    if not at then return false end
+    local dx, dy = me.x - at.x, me.y - at.y
+    return (dx * dx + dy * dy) <= 49
+end
+
+-- Sell-anywhere-in-town is an Experimental-only convenience. The desktop only enables it with Experimental
+-- on, but gate it here too so a stale or out-of-band config can never auto-sell away from a shop counter.
+function sell_anywhere_ok()
+    return sell_anywhere and experimental_features and in_town()
+end
+
 function shop_autosell_run(force)
     if not packets_ok then return end
     -- Stand down while the player is hands-on the sell menu. FFXI's 0x085 confirm carries no
@@ -3905,7 +4089,13 @@ function shop_handle_incoming(data)
         i = i + 1
     end
     if next(found) == nil then return end
-    if offset == 0 then shop.items = {}; shop_opened_t = os.clock(); shop_session = true; shop_sold = {} end
+    if offset == 0 then
+        shop.items = {}; shop_opened_t = os.clock(); shop_session = true; shop_sold = {}
+        shop_npc_id = (npc_last_select and (os.clock() - npc_last_select.t) < 5 and npc_last_select.target) or nil
+        local sp = windower.ffxi.get_player()
+        local sme = sp and windower.ffxi.get_mob_by_id(sp.id)
+        shop_open_pos = (sme and sme.x) and { x = sme.x, y = sme.y } or nil
+    end
     for idx, it in pairs(found) do shop.items[idx] = it end
     shop_dirty = true
     if npc_last_select and (os.clock() - npc_last_select.t) < 5 then
@@ -3916,7 +4106,7 @@ function shop_handle_incoming(data)
             npc_learn_dirty = true
         end
     end
-    if shop_autosell or (sell_anywhere and in_town()) then shop_autosell_run() end
+    if shop_autosell or sell_anywhere_ok() then shop_autosell_run() end
 end
 
 function build_shop()
@@ -3944,9 +4134,10 @@ end
 function npc_scan(now)
     if now - npc_near_t < 0.5 then return end
     npc_near_t = now
-    local arr = windower.ffxi.get_mob_array()
+    local arr = windower.ffxi.get_mob_array(0, 1024)
     local me = windower.ffxi.get_mob_by_target('me')
     if not arr or not me or not me.x then return end
+    for i, v in pairs(windower.ffxi.get_mob_array(1792, 2304) or {}) do arr[i] = v end
     local watching = next(npc_watch) ~= nil
     local pn = false
     local sn, un, cn = false, false, false
@@ -3967,7 +4158,16 @@ function npc_scan(now)
             if PVENDOR_SHOPS[v.name] and d < 36 and (not pvbestd or d < pvbestd) then pvbest = v; pvbestd = d end
             if v.name == 'Nomad Moogle' and d < 36 then nn = true end
             if v.name == 'Ephemeral Moogle' and d < 36 then eph = true end
-            if STORE_FIXED_NPCS[v.name] and d < 36 then fn[#fn + 1] = v.name end
+            local ax = STORE_FIXED_NPCS.Aurix
+            if ax and v.id == ax.id then
+                if d < 36 or (v.distance and v.distance <= 36) then
+                    fn[#fn + 1] = 'Aurix'
+                    fn[#fn + 1] = '???'
+                end
+            elseif d < 36 and v.name ~= 'Aurix' then
+                local fx = STORE_FIXED_NPCS[v.name]
+                if fx and not store_old_aurix(fx) then fn[#fn + 1] = v.name end
+            end
             if STORE_NEAREST_NAMES[v.name] and d < 36 then wpn[#wpn + 1] = v.name end
             if watching and npc_watch[v.name] and d < 144 and (not bestd or d < bestd) then best = v; bestd = d end
         end
@@ -3995,6 +4195,7 @@ function npc_scan(now)
         npc_near = nil
         npc_near_dirty = true
     end
+    if shop_session and not shop_npc_near() then shop_session = false; shop.items = {}; shop_dirty = true end
     if pvbest then
         if not pvendor_near or pvendor_near.id ~= pvbest.id then
             pvendor_near = { name = pvbest.name, id = pvbest.id, index = pvbest.index }
@@ -5217,14 +5418,14 @@ local ORG_PORTABLE_ORDER = { 5, 6, 7 }
 local ORG_DEEP_ORDER = { 1, 9, 2, 4 }
 
 local function build_orgstatus()
-    return '{"t":"orgstatus","active":' .. (org_active and 'true' or 'false') ..
-        ',"total":' .. org_total .. ',"done":' .. org_done .. '}\n'
+    return '{"t":"orgstatus","active":' .. ((org_active or org_chaining) and 'true' or 'false') ..
+        ',"total":' .. org_chain_total .. ',"done":' .. org_chain_done .. '}\n'
 end
 
 local function build_orgplan(plan, tname, overflow)
     local parts = {}
     for _, st in ipairs(plan) do
-        parts[#parts + 1] = '{"i":' .. st.i .. ',"id":' .. st.id .. ',"n":"' .. esc(st.n) ..
+        parts[#parts + 1] = '{"i":' .. (st.i + org_index_base) .. ',"id":' .. st.id .. ',"n":"' .. esc(st.n) ..
             '","c":' .. st.c .. ',"from":"' .. esc(st.from) .. '","to":"' .. esc(st.to) .. '"}'
     end
     local ov = {}
@@ -5236,13 +5437,14 @@ local function build_orgplan(plan, tname, overflow)
             end
         end
     end
-    return '{"t":"' .. (tname or 'orgplan') .. '","steps":[' .. table.concat(parts, ',') .. '],"overflow":[' .. table.concat(ov, ',') .. ']}\n'
+    return '{"t":"' .. (tname or 'orgplan') .. '","steps":[' .. table.concat(parts, ',') .. '],"overflow":[' .. table.concat(ov, ',') .. '],"reset":' .. (org_index_base == 0 and 'true' or 'false') .. '}\n'
 end
 
 local function org_step_done(i, ok)
     org_done = org_done + 1
+    org_chain_done = org_chain_done + 1
     if ok then org_moved = org_moved + 1 end
-    queue_send('{"t":"orgstep","i":' .. i .. ',"ok":' .. (ok and 'true' or 'false') .. '}\n')
+    queue_send('{"t":"orgstep","i":' .. (i + org_index_base) .. ',"ok":' .. (ok and 'true' or 'false') .. '}\n')
 end
 
 -- Append a block of lines to debug/organize.log (only while org_debug is on). Used
@@ -5292,10 +5494,28 @@ local function enqueue_org_move(step_i, id, from_bag, to_bag, remaining, snap, u
     end
     for mi, mv in ipairs(moves) do
         local fb, tb, slot, count, last = from_bag, to_bag, mv.slot, mv.count, (mi == #moves)
-        enqueue_org(function()
+        -- The planner routes merge-aware (an incoming stack counts only the slots left after it
+        -- merges into a partial already there), but move_item lands in a RAW empty slot and the
+        -- merge only happens when stack_items runs. So a destination can run out of raw slots mid
+        -- plan even though the post-merge math fits. Before a move that would hit a full bag, stack
+        -- that bag on the paced lane to reclaim the merged slots, then retry the move next tick.
+        local tries = 0
+        local function run()
+            local info = windower.ffxi.get_bag_info(tb)
+            local free = (info and info.enabled) and ((info.max or 80) - (info.count or 0)) or 1
+            if free <= 0 and tries < 2 then
+                tries = tries + 1
+                if not org_stack_pending[tb] then
+                    org_stack_pending[tb] = true
+                    enqueue_org(function() org_stack_pending[tb] = nil; windower.ffxi.stack_items(tb) end)
+                end
+                enqueue_org(run)
+                return
+            end
             windower.ffxi.move_item(fb, tb, slot, count)
             if last then org_step_done(step_i, true) end
-        end)
+        end
+        enqueue_org(run)
     end
 end
 
@@ -5360,6 +5580,7 @@ local function do_organize(rules, preview)
     -- Snapshot every stackable item's total per bag (the consolidation map).
     local by_bag = {}
     local inv_have = {}
+    local slots_used = {}   -- storable bag -> item id -> how many SLOTS its partial stacks occupy now
     for _, bid in ipairs(ORGANIZE_SCAN) do
         local items = windower.ffxi.get_items(bid)
         if type(items) == 'table' and items.enabled then
@@ -5373,10 +5594,28 @@ local function do_organize(rules, preview)
                         by_bag[it.id] = by_bag[it.id] or {}
                         by_bag[it.id][bid] = (by_bag[it.id][bid] or 0) + (it.count or 1)
                         if bid == 0 then inv_have[it.id] = (inv_have[it.id] or 0) + (it.count or 1) end
+                        if is_storable_set[bid] and (item.stack or 1) > 1 then
+                            slots_used[bid] = slots_used[bid] or {}
+                            slots_used[bid][it.id] = (slots_used[bid][it.id] or 0) + 1
+                        end
                     end
                 end
             end
         end
+    end
+
+    -- Credit each storable bag the slots that merging its own existing partial stacks will free, so a
+    -- bag that is "full" of partials is still a usable destination. The executor stacks the bag on
+    -- demand before a move lands, realizing exactly these slots; without this, items routed nowhere
+    -- and only moved on a later run.
+    for bid, idmap in pairs(slots_used) do
+        local reclaim = 0
+        for iid, used in pairs(idmap) do
+            local stack = (res.items[iid] and res.items[iid].stack) or 1
+            local total = (by_bag[iid] and by_bag[iid][bid]) or 0
+            reclaim = reclaim + used - math.ceil(total / stack)
+        end
+        if reclaim > 0 then bag_free[bid] = (bag_free[bid] or 0) + reclaim end
     end
 
     -- Projected per-bag item counts, so destination slot math is merge-aware:
@@ -5785,11 +6024,13 @@ local function do_organize(rules, preview)
     -- real moves. Uses a distinct feed so the desktop shows it in the Organize
     -- preview instead of driving the live-progress UI.
     if preview then
+        org_index_base = 0
         queue_send(build_orgplan(plan, 'orgpreview', org_overflow))
         return
     end
 
     local snap, used_slot = {}, {}
+    org_stack_pending = {}
     for _, st in ipairs(plan) do
         enqueue_org_move(st.i, st.id, st._from, st._to, st.c, snap, used_slot)
     end
@@ -5803,6 +6044,8 @@ local function do_organize(rules, preview)
 
     if #plan > 0 then
         org_active = true
+        org_index_base = org_chain_total
+        org_chain_total = org_chain_total + #plan
         org_total = #plan
         org_done = 0
         org_moved = 0
@@ -5818,7 +6061,14 @@ local function do_organize(rules, preview)
         queue_send(build_orgstatus())
         alex_chat(207, '[Alexandria] auto-organize: ' .. #plan .. ' move(s) planned...', 'progress')
     else
-        alex_chat(207, '[Alexandria] auto-organize: nothing to consolidate', 'progress')
+        -- A pass with no moves ends the chain: release the chaining hold so the desktop sees idle and
+        -- pops the one completion report (built from every pass's accumulated moves).
+        org_chaining = false
+        org_want_replan = false
+        org_replan_at = 0
+        org_autoloop_left = 0
+        queue_send(build_orgstatus())
+        if org_chain_total == 0 then alex_chat(207, '[Alexandria] auto-organize: nothing to consolidate', 'progress') end
     end
 end
 
@@ -6068,6 +6318,13 @@ local function dispatch(line)
             alex_chat(207, '[Alexandria] organize already running', 'error')
         else
             org_cache_rules(msg)
+            org_autoloop_left = 5
+            org_want_replan = false
+            org_replan_at = 0
+            org_chaining = false
+            org_index_base = 0
+            org_chain_total = 0
+            org_chain_done = 0
             do_organize(msg)
         end
     elseif msg.cmd == 'organizepreview' then
@@ -6261,6 +6518,7 @@ local function dispatch(line)
     elseif msg.cmd == 'experimental' then
         experimental_features = msg.on and true or false
         store_dirty = true
+        if sell_anywhere_ok() then shop_sold = {}; shop_autosell_run() end
     elseif msg.cmd == 'ahdelay' then
         -- User-adjustable spacing between auction listings (the real gate is still ah_busy = prior listing
         -- confirmed, so this is just a server-safety floor). Clamp to a sane range.
@@ -6309,7 +6567,7 @@ local function dispatch(line)
         for _, id in ipairs(msg.ids) do shop_sell_list[tonumber(id)] = true end
         shop_autosell = msg.auto and true or false
         sell_anywhere = msg.anywhere and true or false
-        if sell_anywhere and in_town() then shop_sold = {}; shop_autosell_run() end
+        if sell_anywhere_ok() then shop_sold = {}; shop_autosell_run() end
     elseif msg.cmd == 'npcselect' and msg.option ~= nil then
         npc_menu_select(tonumber(msg.option))
     elseif msg.cmd == 'trade' and msg.target then
@@ -6496,6 +6754,7 @@ local function finish_connect(s)
     inv_dirty_at = os.clock() - INV_DEBOUNCE
     pool_dirty = true
     pool_dirty_at = os.clock() - INV_DEBOUNCE
+    slips_inv_sig = nil
     slips_dirty = true
     slips_dirty_at = os.clock() - 1.0
     ki_dirty = true
@@ -6556,58 +6815,6 @@ local function poll_pending_connect(now)
     end
 end
 
--- Sage master-overlay fan-out (parallel to the primary Alexandria-app connection). Non-blocking; a 50ms connect
--- attempt every SAGE_RETRY is negligible when Sage is not running. Inbound lines run through the SAME socket-
--- agnostic dispatch(), so pool lot/pass/lotall/droprules driven from Sage's overlay behave exactly like ours.
-function sage_disconnect()
-    if sage_conn then pcall(function() sage_conn:close() end) end
-    sage_conn = nil; sage_connected = false; sage_rx = ''; sage_txbuf = ''
-end
-
-function sage_try_connect()
-    local s = socket.tcp()
-    if not s then return end
-    s:settimeout(0.05)
-    local ok = s:connect(SAGE_HOST, SAGE_PORT)
-    if ok then
-        s:settimeout(0)
-        sage_conn = s
-        sage_connected = true
-        local me = windower.ffxi.get_player()
-        sage_txbuf = '{"t":"hello","app":"alexandria","char":"' .. esc((me and me.name) or '') .. '"}\n'
-        pool_dirty = true
-        pool_dirty_at = os.clock() - INV_DEBOUNCE   -- push the current pool to Sage promptly
-    else
-        pcall(function() s:close() end)
-    end
-end
-
-function sage_tick(now)
-    if not sage_connected then
-        if (now - sage_last_try) >= SAGE_RETRY then sage_last_try = now; sage_try_connect() end
-        return
-    end
-    local chunk, err, partial = sage_conn:receive('*a')
-    local data = chunk or partial
-    if data and #data > 0 then
-        sage_rx = sage_rx .. data
-        while true do
-            local nl = sage_rx:find('\n', 1, true)
-            if not nl then break end
-            local line = sage_rx:sub(1, nl - 1)
-            sage_rx = sage_rx:sub(nl + 1)
-            if #line > 0 then dispatch(line) end
-        end
-        if #sage_rx > TXBUF_MAX then sage_rx = '' end
-    end
-    if err == 'closed' then sage_disconnect(); return end
-    if #sage_txbuf > 0 then
-        local sent, serr, last = sage_conn:send(sage_txbuf)
-        local n = sent or last
-        if n and n > 0 then sage_txbuf = sage_txbuf:sub(n + 1) end
-        if serr == 'closed' then sage_disconnect(); return end
-    end
-end
 
 do
     local jobToCapeMap = {
@@ -7183,7 +7390,7 @@ do
         if not (aug and aug.results and any_match(aug.results)) then return reject_npc() end
         packets.inject(packets.new('outgoing', 0x05B, {
             ['Target'] = aug.npc_id, ['Option Index'] = aug.accept_option, ['Target Index'] = aug.npc_index,
-            ['Automated Message'] = false, ['Zone'] = aug.zone, ['Menu ID'] = aug.menu,
+            ['Automated Message'] = false, ['Zone'] = aug.zone, ['Menu ID'] = aug.menu, ['_unknown1'] = aug.reject_unknown,
         }))
     end
 
@@ -7339,7 +7546,7 @@ do
         pcall(function()
             packets.inject(packets.new('outgoing', 0x05B, {
                 ['Target'] = aug.npc_id, ['Option Index'] = aug.accept_option, ['Target Index'] = aug.npc_index,
-                ['Automated Message'] = false, ['Zone'] = aug.zone, ['Menu ID'] = aug.menu,
+                ['Automated Message'] = false, ['Zone'] = aug.zone, ['Menu ID'] = aug.menu, ['_unknown1'] = aug.reject_unknown,
             }))
         end)
         alex_chat(207, '[Alexandria] kept roll: ' .. results_text(aug.results or {}), 'progress')
@@ -8503,7 +8710,7 @@ RF_READY_MENU = { Monisette = 0x182, Ruspix = 0x4B, Coelestrox = 0x1E, ['???'] =
 -- iterates STORE_FIXED_NPCS by nearby-mob name (any mob named "???" would match and pollute the Storage
 -- panel), and the same physical NPC already serves a separate Storage role as 'Aurix' (Imperial cards).
 -- Keeping the reforge location here keeps the two features fully separated.
-RF_NPC_FIXED = { ['???'] = { zone = 243, id = 17772865, index = 321 } }
+RF_NPC_FIXED = { ['???'] = { zone = STORE_DEFAULTS.Aurix.zone, id = STORE_DEFAULTS.Aurix.id, index = STORE_DEFAULTS.Aurix.index } }
 -- Per-NPC trade-confirm option (the 0x05B option chosen on the menu that opens right after the 0x036
 -- trade). Most NPCs confirm with option 0; Coelestrox's menu (0x1C) confirms the reforge with option 1.
 RF_TRADE_OPTION = { Coelestrox = 1 }
@@ -9634,7 +9841,7 @@ function rem_incoming(id, data)
     return true
 end
 
-windower.register_event('incoming chunk', function(id, data, modified, injected)
+function incoming_chunk_impl(id, data, modified, injected)
     if capture then capture_record('in', id, data) end
     if po_state ~= 0 and packets_ok then
         local ok, r = xpcall(function() return po_incoming(id, data) end, debug.traceback)
@@ -9675,6 +9882,7 @@ windower.register_event('incoming chunk', function(id, data, modified, injected)
     end
     if id == 0x00D then bz_on_charpc(data) return end
     if id == 0x01D or id == 0x01E or id == 0x01F or id == 0x020 then
+        if next(pool) ~= nil and next(pool_lotqty) ~= nil then pool_recheck_soon(0.5) end
         if not inv_dirty then inv_first_dirty = os.clock() end
         inv_dirty = true
         inv_dirty_at = os.clock()
@@ -9691,26 +9899,42 @@ windower.register_event('incoming chunk', function(id, data, modified, injected)
         if not p or p.Item == 0 or p.Item == 0xFFFF then return end
         if pool[p.Index] and pool[p.Index].ts == p.Timestamp then return end
         pool[p.Index] = { id = p.Item, ts = p.Timestamp }
+        my_lotted[p.Index] = nil
         pool_dirty = true
         pool_dirty_at = os.clock()
         pool_check(p.Index, p.Item)
     elseif id == 0x0D3 then
         local p = packets.parse('incoming', data)
         if not p then return end
-        if pool[p.Index] then
+        local slot = pool[p.Index]
+        if slot then
+            local me = (windower.ffxi.get_player() or {}).id
             if p.Drop ~= 0 then
+                if p.Drop == 1 and me and p['Highest Lotter'] == me then
+                    local a = autolot_award[slot.id]
+                    if a and os.clock() - a.t <= 10 then a.want = a.want + 1
+                    else a = { want = autolot_held(slot.id) + 1 }; autolot_award[slot.id] = a end
+                    a.t = os.clock()
+                end
                 pool[p.Index] = nil
                 my_lotted[p.Index] = nil
             else
-                pool[p.Index].lotter = p['Highest Lotter Name']
-                pool[p.Index].lot = p['Highest Lot']
+                slot.lotter = p['Highest Lotter Name']
+                slot.lot = p['Highest Lot']
+                slot.lead = p['Highest Lotter']
+                if me and p['Current Lotter'] == me then
+                    if p['Current Lot'] == 0xFFFF then slot.acted = 'pass' else my_lotted[p.Index] = true; slot.acted = 'lot' end
+                end
             end
             pool_dirty = true
             pool_dirty_at = os.clock()
+            pool_recheck_soon()
         end
     elseif id == 0x0B then
         pool = {}
         my_lotted = {}
+        autolot_award = {}
+        pool_recheck_at = nil
         shop_session = false
         shop_sold = {}
         cfarm = nil
@@ -9778,6 +10002,10 @@ windower.register_event('incoming chunk', function(id, data, modified, injected)
         shop_handle_incoming(data)
         npc_driving = nil
         if resupply_run then resupply_incoming(0x03C) end
+    elseif id == 0x03E then
+        -- Shop-window open. While a vendor run is driving the shop headlessly, suppress the
+        -- window so the client stays "no window open" and the next category menu is not rejected.
+        if resupply_run or pvendor_run or curio_scan or cbuy or cfarm then return true end
     elseif id == 0x03F then
         if resupply_run then resupply_incoming(0x03F) end
     elseif id == 0x052 then
@@ -9792,6 +10020,14 @@ windower.register_event('incoming chunk', function(id, data, modified, injected)
         if trade_debug then trade_log(('IN  0x%03X k=%s who=%s ctr=%s'):format(id, tostring(data:byte(9)), tostring(rd_u32(data, 5)), tostring(rd_u16(data, 9))) .. '  ' .. dbox_hex(data)) end
         trade_on_incoming(id, data, injected)
     end
+end
+
+windower.register_event('incoming chunk', function(id, data, modified, injected)
+    if not prof_on then return incoming_chunk_impl(id, data, modified, injected) end
+    local t0 = os.clock()
+    local r = incoming_chunk_impl(id, data, modified, injected)
+    prof_mark('pkt_in', t0)
+    return r
 end)
 
 windower.register_event('outgoing chunk', function(id, original, modified, injected)
@@ -10009,7 +10245,15 @@ function alex_prerender()
                 break
             end
             icon_queue[id] = nil
-            coroutine.schedule(function() pcall(icon_extractor.item_by_id, id, icon_prefix .. id .. '.bmp') end, 0)
+            if icon_have then icon_have[id] = true end
+            coroutine.schedule(function() if prof_on then local i0 = os.clock(); pcall(icon_extractor.item_by_id, id, icon_prefix .. id .. '.bmp'); prof_mark('icon_dat', i0) else pcall(icon_extractor.item_by_id, id, icon_prefix .. id .. '.bmp') end icons_dirty = true end, 0)
+        end
+        if icons_dirty and not icon_bulk then
+            if next(icon_queue) == nil or (now - icon_ready_t) >= 2 then
+                icon_ready_t = now
+                icons_dirty = false
+                queue_send('{"t":"iconsready"}\n')
+            end
         end
         if icon_bulk and (now - icon_bulk_t) >= 1 then
             icon_bulk_t = now
@@ -10278,7 +10522,14 @@ function alex_prerender()
             org_active = false
             if org_verify and not org_verify.done_at then org_verify.done_at = now; org_verify.moved = org_moved; org_verify.total = org_total end
             local skipped = org_total - org_moved
-            if skipped > 0 then
+            -- Chain another pass if this one actually moved something and budget remains: stacking what we
+            -- just stored can free slots that let the next pass place what did not fit. Gated on the move
+            -- lane draining + a settle so the re-plan reads the post-stack inventory, not mid-flight state.
+            org_want_replan = (org_moved > 0 and org_autoloop_left > 0 and org_last_rules ~= nil)
+            org_chaining = org_want_replan
+            if org_want_replan then
+                alex_chat(207, '[Alexandria] organized ' .. org_moved .. ', checking for more...', 'progress')
+            elseif skipped > 0 then
                 alex_chat(207, '[Alexandria] auto-organize complete: ' .. org_moved .. ' moved, ' .. skipped .. ' skipped (bag full?)', 'progress')
             else
                 alex_chat(207, '[Alexandria] auto-organize complete: ' .. org_moved .. ' moved', 'progress')
@@ -10293,6 +10544,22 @@ function alex_prerender()
                 org_stream_t = now
                 queue_send(build_orgstatus())
             end
+        end
+    end
+
+    -- Auto re-plan driver: once the run's moves + end-of-run stacks have fully drained, wait a short
+    -- settle (so the inventory cache reflects the merged state) then run Organize again. Repeats until a
+    -- pass moves nothing or the budget runs out, so one click fully organizes instead of needing manual
+    -- re-runs.
+    if org_want_replan and not org_active and #org_move_queue == 0 then
+        org_want_replan = false
+        org_replan_at = now + 1.5
+    end
+    if org_replan_at > 0 and now >= org_replan_at and not org_active and #org_move_queue == 0 then
+        org_replan_at = 0
+        if org_autoloop_left > 0 and org_last_rules then
+            org_autoloop_left = org_autoloop_left - 1
+            do_organize(org_last_rules)
         end
     end
 
@@ -10350,7 +10617,8 @@ function alex_prerender()
             if next(autosort_bags) then autosort_check() end
             if auto_drop then scan_drops() end
             if clean_set then if now < clean_until then scan_drops(clean_set) else clean_set = nil end end
-            if (sell_anywhere and in_town()) or (shop_session and shop_autosell) then shop_autosell_run() end
+            if shop_session and not shop_npc_near() then shop_session = false; shop.items = {}; shop_dirty = true end
+            if sell_anywhere_ok() or (shop_session and shop_autosell) then shop_autosell_run() end
             if cfarm then cfarm_sell(cfarm.item) end
         else
             -- Not safe yet (zoning / mid-event): DEFER, don't drop. The re-arm above fires these once it settles.
@@ -10365,6 +10633,12 @@ function alex_prerender()
         if s ~= ki_last then ki_last = s; queue_send(s) end
     end
 
+    if pool_recheck_at and now >= pool_recheck_at then
+        pool_recheck_at = nil
+        for idx, it in pairs(pool) do if it and it.id then pool_check(idx, it.id) end end
+    end
+    for aid, a in pairs(autolot_award) do if now - a.t > 10 then autolot_award[aid] = nil; pool_recheck_soon(0) end end
+
     if pool_dirty and now - pool_dirty_at >= INV_DEBOUNCE then
         pool_dirty = false
         queue_send(build_pool())
@@ -10373,8 +10647,14 @@ function alex_prerender()
 
     if slips_dirty and (now - slips_dirty_at >= 1.0 or now - slips_first_dirty >= 2.5) then
         slips_dirty = false
-        local ok, out = xpcall(build_slips, debug.traceback)
-        if ok then queue_send(out) else pull_log('BUILD_SLIPS CRASH:\n' .. tostring(out)) end
+        local ssig = slip_signature()
+        if ssig ~= slips_inv_sig then
+            slips_inv_sig = ssig
+            local sst = os.clock()
+            local ok, out = xpcall(build_slips, debug.traceback)
+            if prof_on then prof_mark('build_slips', sst) end
+            if ok then queue_send(out) else pull_log('BUILD_SLIPS CRASH:\n' .. tostring(out)) end
+        end
     end
 
     if po_consolidate_state then
@@ -10541,7 +10821,6 @@ function alex_prerender()
         if n and n > 0 then txbuf = txbuf:sub(n + 1) end
         if serr == 'closed' then disconnect() return end
     end
-    sage_tick(now)   -- Sage master-overlay fan-out (tee frames + read pool commands)
     if prof_on then prof_mark('TOTAL_FRAME', now) end
 end
 
@@ -10886,7 +11165,9 @@ windower.register_event('addon command', function(...)
             else
                 local c = capture; capture = nil
                 local r = store_capture_commit(c)
-                if not r.saved then
+                if r.cipher then
+                    alex_chat(207, ('[Alexandria] %s is a Trust cipher NPC, handled automatically. Hold your ciphers in inventory and use Turn In All in Store Materials.'):format(r.npcname), 'action')
+                elseif not r.saved then
                     alex_chat(207, '[Alexandria] No completed trade caught; try //ax learn again', 'error')
                 else
                     local _, path = store_share_write()

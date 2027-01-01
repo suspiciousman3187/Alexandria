@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { useBoxes, useKnownCharacters, useAvailableIcons, useDropIconMap, broadcastDropNow, dropClean, NOMAD_BAGS, nomadReachable, inTauri, type KnownChar } from './bridge';
 import { useDrop, setDrop } from './drop';
+import { IconInner } from './atlasIcon';
 import { Group, Row, Toggle, SearchInput, Segmented } from './ui';
 import { useSticky } from './sticky';
 import { useSettings } from './settings';
@@ -12,7 +13,6 @@ import { nameMatches, useItemNames, itemNameMatches, type ItemName } from './ite
 import { Modal, Collapse, Popover } from './overlay';
 
 // Max add-item suggestions shown at once (the dropdown scrolls), with a "+1" sentinel to flag "more".
-const MAX_DROP_SUGGEST = 100;
 import { MOG_ONLY_BAGS } from './bagConstants';
 import TreasuryImportModal from './TreasuryImportModal';
 import DropListImportModal from './DropListImportModal';
@@ -31,17 +31,10 @@ function cleanReachable(bagId: number, mog: boolean, nomadOk: boolean): boolean 
 }
 
 function Icon({ id, name, assets }: { id?: number; name: string; assets?: string }) {
-  const [broken, setBroken] = useState(false);
   const icons = useAvailableIcons();
-  const has = id != null && icons.has(id);
-  const src = has && assets && inTauri ? convertFileSrc(`${assets}/icon_${id}.bmp`) : null;
   return (
     <div className="relative shrink-0 w-5 h-5 rounded bg-field grid place-items-center overflow-hidden">
-      {src && !broken ? (
-        <img src={src} alt="" onError={() => setBroken(true)} className="w-full h-full object-contain" />
-      ) : (
-        <span className="text-fg-4 text-[8px] font-bold">{(name[0] || '?').toUpperCase()}</span>
-      )}
+      <IconInner id={id ?? 0} size={20} name={name} assets={assets} bmpHas={id != null && id > 0 && icons.has(id)} />
     </div>
   );
 }
@@ -152,7 +145,7 @@ export default function DropView() {
     if (!q) return [];
     const out: ItemName[] = [];
     for (const it of allItems) {
-      if (itemNameMatches(it.id, it.n, q) && !dropSet.has(it.n.toLowerCase())) { out.push(it); if (out.length > MAX_DROP_SUGGEST) break; }
+      if (itemNameMatches(it.id, it.n, q) && !dropSet.has(it.n.toLowerCase())) out.push(it);
     }
     return out;
   }, [add, allItems, dropSet]);
@@ -246,16 +239,13 @@ export default function DropView() {
             <button onClick={() => addItem()} disabled={!add.trim()} className="shrink-0 px-3 py-1.5 text-[12px] font-semibold rounded-md border border-line bg-surface text-fg-2 hover:text-fg disabled:opacity-40 transition-colors">Add</button>
           </div>
           <Popover open={suggestions.length > 0} anchor={addWrap} className="rounded-lg border border-line bg-popover divide-y divide-line overflow-hidden max-h-64 overflow-y-auto shadow-2xl">
-            {suggestions.slice(0, MAX_DROP_SUGGEST).map((it) => (
+            {suggestions.map((it) => (
               <button key={it.id} onClick={() => addItem(it.n)} className="le-tap w-full flex items-center gap-2 px-3 py-1.5 text-left hover:bg-field transition-colors">
                 <Icon id={it.id} name={it.n} assets={assetsAny} />
                 <span className="flex-1 min-w-0 truncate text-[12px] text-fg-2">{it.n}</span>
                 <span className="shrink-0 text-[11px] font-semibold text-accent">Add</span>
               </button>
             ))}
-            {suggestions.length > MAX_DROP_SUGGEST && (
-              <div className="px-3 py-2 text-center text-[11px] text-fg-4">Keep typing to narrow the list.</div>
-            )}
           </Popover>
         </div>
         {cfg.drop.length > 0 && (

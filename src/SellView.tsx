@@ -13,7 +13,6 @@ import SellListImportModal from './SellListImportModal';
 
 // Max add-search suggestions shown at once. Generous so a full job-variant set (e.g. every "??? Ear.: <JOB>")
 // fits; the dropdown scrolls past this and shows a "keep typing" hint only when there are still more.
-const MAX_SUGGEST = 100;
 
 function SmallIcon({ id, n, assets, iconSet }: { id?: number; n: string; assets?: string; iconSet: Set<number> }) {
   return (
@@ -64,12 +63,9 @@ export default function SellView() {
   const matches = useMemo(() => {
     const q = add.trim().toLowerCase();
     if (!q) return [];
-    // Collect up to MAX_SUGGEST+1 (the extra flags "there are more" for the footer). The old cap of 8 hid
-    // most of a multi-variant set -- e.g. "??? ear" has a job-specific piece per job, so only WAR/MNK/WHM
-    // showed. The dropdown already scrolls (max-h-64), so a high cap just lets you scroll the full set.
     const out: ItemName[] = [];
     for (const it of allItems) {
-      if (itemNameMatches(it.id, it.n, q) && !has(it.n)) { out.push(it); if (out.length > MAX_SUGGEST) break; }
+      if (itemNameMatches(it.id, it.n, q) && !has(it.n)) out.push(it);
     }
     return out;
   }, [add, allItems, sell.items]);
@@ -125,16 +121,13 @@ export default function SellView() {
                 <button onClick={() => addItem(add)} disabled={!add.trim()} className="le-tap shrink-0 px-3 py-1.5 text-[12px] font-semibold rounded-md border border-line bg-surface text-fg-2 hover:text-fg disabled:opacity-40 transition-colors">Add</button>
               </div>
               <Popover open={matches.length > 0} anchor={addWrap} className="rounded-lg border border-line bg-popover divide-y divide-line overflow-hidden max-h-64 overflow-y-auto shadow-2xl">
-                {matches.slice(0, MAX_SUGGEST).map((it) => (
+                {matches.map((it) => (
                   <button key={it.id} onClick={() => addItem(it.n)} className="le-tap w-full flex items-center gap-2 px-3 py-1.5 text-left hover:bg-field transition-colors">
                     <SmallIcon id={it.id} n={it.n} assets={assetsAny} iconSet={iconSet} />
                     <span className="flex-1 min-w-0 truncate text-[12px] text-fg-2">{it.n}</span>
                     <span className="shrink-0 text-[11px] font-semibold text-accent">Add</span>
                   </button>
                 ))}
-                {matches.length > MAX_SUGGEST && (
-                  <div className="px-3 py-2 text-center text-[11px] text-fg-4">Keep typing to narrow the list.</div>
-                )}
               </Popover>
             </div>
             {sell.items.length > 0 && (

@@ -15,7 +15,7 @@ import { useTheme, THEMES } from './theme';
 import { getMode, setMode, applyWindowSize, useMode, watchMaximized } from './windowSize';
 import { getVersion } from '@tauri-apps/api/app';
 import { checkForUpdate, checkAddonUpdate, installAll, readInstalledAddonVersion, type Update, type ManifestAddon } from './updater';
-import { useAddonInfo, getManualAddonDir, setManualAddonDir, useKnownCharacters, removeChar, inTauri } from './bridge';
+import { useAddonInfo, getManualAddonDir, setManualAddonDir, useKnownCharacters, inTauri } from './bridge';
 import { useAnon } from './anonymize';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { useWatchAlerts } from './watch';
@@ -25,11 +25,10 @@ import { useFindColorsSync } from './findColors';
 import { useBazaarDelaysSync } from './bazaarDelays';
 import { FindColorsSettings } from './FindColorsSettings';
 import { KeepBagsSettings } from './KeepBagsSettings';
+import { CharactersSettings } from './CharactersSettings';
 import { useShopNpcSync } from './menuShortcuts';
 import { usePoolRulesSync } from './poolRules';
 import { usePoolAlert } from './poolAlerts';
-import { usePoolPriceTee } from './poolPriceTee';
-import { usePoolSageBridge } from './poolSageBridge';
 import { useSettings, setSettings, useSettingsSync } from './settings';
 import { setRowPollMinutes } from './priceStore';
 import { useAutoOrganizeOnMog } from './autoOrganize';
@@ -184,41 +183,6 @@ function UpdatesSection() {
 }
 
 const FREQ_OPTS = ['5', '10', '15', '30', '60'];
-
-function CharactersSettings() {
-  const known = useKnownCharacters();
-  const anon = useAnon();
-  const [confirm, setConfirm] = useState<string | null>(null);
-  const chars = useMemo(
-    () => [...known].sort((a, b) => (a.online === b.online ? a.name.localeCompare(b.name) : a.online ? -1 : 1)),
-    [known],
-  );
-  if (chars.length === 0) return null;
-  return (
-    <Group title="Characters" right={<span className="text-[10px] text-fg-4 tabular-nums">{chars.length}</span>}>
-      {chars.map((c) => (
-        <Row
-          key={c.name}
-          label={<span className="flex items-center gap-2"><span className={`w-1.5 h-1.5 rounded-full shrink-0 ${c.online ? 'bg-emerald-400' : 'bg-fg-4'}`} />{anon(c.name)}</span>}
-          desc={[c.main, c.sub].filter(Boolean).join('/') || undefined}
-        >
-          {c.online ? (
-            <span className="text-[10px] font-semibold uppercase tracking-wide text-emerald-400/80">Connected</span>
-          ) : confirm === c.name ? (
-            <span className="flex items-center gap-1.5">
-              <button onClick={() => setConfirm(null)} className="px-2 py-1 text-[11px] font-semibold rounded-md border border-line bg-field text-fg-3 hover:text-fg-2 transition-colors">Cancel</button>
-              <button onClick={() => { void removeChar(c.name); setConfirm(null); }} className="px-2 py-1 text-[11px] font-semibold rounded-md border border-red-500/40 bg-red-500/15 text-red-300 hover:bg-red-500/25 transition-colors">Remove</button>
-            </span>
-          ) : (
-            <button onClick={() => setConfirm(c.name)} aria-label={`Remove ${c.name}`} className="le-tap grid place-items-center w-7 h-7 rounded-md text-fg-4 hover:text-red-300 hover:bg-red-500/10 transition-colors">
-              <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round"><path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2m2 0v14a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6" /><path d="M10 11v6M14 11v6" /></svg>
-            </button>
-          )}
-        </Row>
-      ))}
-    </Group>
-  );
-}
 
 type SettingsTab = 'appearance' | 'characters' | 'commands' | 'notifications' | 'updates';
 function SettingsView({ tab }: { tab: SettingsTab }) {
@@ -460,8 +424,6 @@ export default function App() {
   useShopNpcSync();
   usePoolRulesSync();
   usePoolAlert();
-  usePoolPriceTee();   // forward pool-item AH prices to Sage's overlay
-  usePoolSageBridge(); // tee pool settings to Sage + apply its overlay's rule/drop/price-mode clicks
   useSettingsSync();
   useFindColorsSync();
   useBazaarDelaysSync();

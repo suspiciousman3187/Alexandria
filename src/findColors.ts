@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { useSyncExternalStore } from 'react';
-import { appDataPath, inTauri, broadcastBoxCommand, useBoxes } from './bridge';
+import { appDataPath, inTauri, broadcastBoxConfig, useBoxes } from './bridge';
 import { useEffect, useMemo } from 'react';
 
 // Color customization for the in-game //find / //findall output. FFXI chat colors are a fixed client palette
@@ -109,7 +109,7 @@ export function useFindColors(): FindColors {
 }
 
 export function broadcastFindColors(c: FindColors): Promise<number> {
-  return broadcastBoxCommand(JSON.stringify({ cmd: 'findcolors', name: c.name, item: c.item, bags: c.bags }));
+  return broadcastBoxConfig('findcolors', JSON.stringify({ cmd: 'findcolors', name: c.name, item: c.item, bags: c.bags }));
 }
 
 // Push the colors to every box on change or when the online set changes (so a newly connected box gets them).

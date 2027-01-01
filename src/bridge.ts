@@ -232,7 +232,7 @@ type Frame =
   | { t: 'party'; key: string; members: string[]; size: number }
   | { t: 'slips'; slips: Slip[] }
   | { t: 'orgstatus'; active: boolean; total: number; done: number }
-  | { t: 'orgplan'; steps: OrgStep[] }
+  | { t: 'orgplan'; steps: OrgStep[]; reset?: boolean }
   | { t: 'orgpreview'; steps: OrgStep[]; overflow?: OrgOverflow[] }
   | { t: 'orgstep'; i: number; ok: boolean }
   | { t: 'dropmap'; map: Record<string, number> }
@@ -274,6 +274,7 @@ type Frame =
   | { t: 'ahcat'; items: AhCatItem[] }
   | { t: 'ahcatend' }
   | { t: 'iconjob'; done: number; total: number; running: boolean }
+  | { t: 'iconsready' }
   | { t: 'seqack'; seq: number; ok: boolean; reason?: string }
   | { t: 'axcmd'; char: string; target?: string; args: string[] };
 
@@ -556,7 +557,11 @@ function onLine(conn: number, line: string) {
     byConn.set(conn, { ...prev, org: { active: f.active, total: f.total, done: f.done }, lastSeen: Date.now() });
     scheduleRebuild();
   } else if (f.t === 'orgplan' && prev) {
-    byConn.set(conn, { ...prev, orgPlan: f.steps, orgDone: [], orgOk: [], lastSeen: Date.now() });
+    if (f.reset === false) {
+      byConn.set(conn, { ...prev, orgPlan: [...(prev.orgPlan ?? []), ...f.steps], lastSeen: Date.now() });
+    } else {
+      byConn.set(conn, { ...prev, orgPlan: f.steps, orgDone: [], orgOk: [], lastSeen: Date.now() });
+    }
     scheduleRebuild();
   } else if (f.t === 'orgpreview' && prev) {
     byConn.set(conn, { ...prev, orgPreview: f.steps, orgOverflow: f.overflow ?? [], lastSeen: Date.now() });
@@ -700,6 +705,8 @@ function onLine(conn: number, line: string) {
     ahCatListeners.forEach((l) => l());
   } else if (f.t === 'iconjob') {
     if (!f.running) void refreshIconSet();
+  } else if (f.t === 'iconsready') {
+    void refreshIconSet();
   } else if (f.t === 'dropmap') {
     const next = { ...dropIconMap };
     let changed = false;
@@ -1130,7 +1137,7 @@ export async function startBridge() {
   if (started || !inTauri) return;
   started = true;
   await listen<{ conn: number; line: string }>('alexandria://box-msg', (e) => onLine(e.payload.conn, e.payload.line));
-  await listen<number>('alexandria://box-gone', (e) => { byConn.delete(e.payload); rebuild(); });
+  await listen<number>('alexandria://box-gone', (e) => { byConn.delete(e.payload); configSent.delete(e.payload); rebuild(); });
 }
 
 const subscribe = (cb: () => void) => { listeners.add(cb); return () => { listeners.delete(cb); }; };
@@ -1266,6 +1273,20 @@ export function sendBoxCommand(conn: number, line: string) {
   void next.finally(() => { if (sendChains.get(conn) === next) sendChains.delete(conn); });
 }
 
+const configSent = new Map<number, Map<string, string>>();
+export function sendBoxConfig(conn: number, key: string, line: string) {
+  let m = configSent.get(conn);
+  if (!m) { m = new Map(); configSent.set(conn, m); }
+  if (m.get(key) === line) return;
+  m.set(key, line);
+  sendBoxCommand(conn, line);
+}
+export function broadcastBoxConfig(key: string, line: string): Promise<number> {
+  let n = 0;
+  for (const b of liveSnapshot) { if (b.conn == null) continue; sendBoxConfig(b.conn, key, line); n++; }
+  return Promise.resolve(n);
+}
+
 type AxHandler = (conn: number, char: string, target: string | undefined, args: string[]) => void;
 let axHandler: AxHandler | null = null;
 export function onAxCommand(fn: AxHandler) { axHandler = fn; }
@@ -1359,7 +1380,7 @@ export function shopSell(conn: number, id: number, qty: number, bag = 0, slot?: 
 }
 
 export function broadcastShopSell(ids: number[], auto: boolean, anywhere: boolean) {
-  return broadcastBoxCommand(JSON.stringify({ cmd: 'shopsell_set', ids, auto, anywhere }));
+  return broadcastBoxConfig('shopsell_set', JSON.stringify({ cmd: 'shopsell_set', ids, auto, anywhere }));
 }
 
 export function npcSelect(conn: number, option: number) {
@@ -1393,7 +1414,7 @@ export function syncTradeWhitelist() {
 }
 
 export function broadcastShopNpcs(names: string[]) {
-  return broadcastBoxCommand(JSON.stringify({ cmd: 'shopnpc_set', names }));
+  return broadcastBoxConfig('shopnpc_set', JSON.stringify({ cmd: 'shopnpc_set', names }));
 }
 
 let lastLearn: NpcLearn | null = null;
@@ -1498,15 +1519,15 @@ let autoLotFeedCb: ((name: string | undefined, on: boolean, all: boolean) => voi
 // poolRules registers here so a //ax autolot toggle typed in-game flows back to the
 // desktop (updates the UI + persists), without bridge importing poolRules (circular).
 export function onAutoLotFeed(cb: (name: string | undefined, on: boolean, all: boolean) => void) { autoLotFeedCb = cb; }
-export function setPoolRules(conn: number, r: PoolRules) { sendBoxCommand(conn, JSON.stringify({ cmd: 'poolrules', lot: r.lot, pass: r.pass, drop: r.drop, passOnLot: r.passOnLot, passRareOwned: r.passRareOwned, autoLot: r.autoLot, lotqty: r.lotQty ?? {} })); }
+export function setPoolRules(conn: number, r: PoolRules) { sendBoxConfig(conn, 'poolrules', JSON.stringify({ cmd: 'poolrules', lot: r.lot, pass: r.pass, drop: r.drop, passOnLot: r.passOnLot, passRareOwned: r.passRareOwned, autoLot: r.autoLot, lotqty: r.lotQty ?? {} })); }
 export function broadcastPoolRules(r: PoolRules) { return broadcastBoxCommand(JSON.stringify({ cmd: 'poolrules', ...r })); }
 
 export function setResupply(conn: number, on: boolean, items: { name: string; min: number }[], options: number[]) {
-  sendBoxCommand(conn, JSON.stringify({ cmd: 'resupply_set', on, items, options }));
+  sendBoxConfig(conn, 'resupply_set', JSON.stringify({ cmd: 'resupply_set', on, items, options }));
 }
 
 export function setVendors(conn: number, on: boolean, items: { name: string; min: number }[]) {
-  sendBoxCommand(conn, JSON.stringify({ cmd: 'pvendor_set', on, items }));
+  sendBoxConfig(conn, 'pvendor_set', JSON.stringify({ cmd: 'pvendor_set', on, items }));
 }
 
 let curioCatalogHook: ((server: string | undefined, items: CurioCatalogItem[]) => void) | null = null;
@@ -1527,7 +1548,7 @@ export function bulkConvertStop() {
 
 export type DropRules = { drop: string[]; autodrop: boolean; delay?: number };
 export function broadcastDropRules(r: DropRules) { return broadcastBoxCommand(JSON.stringify({ cmd: 'droprules', drop: r.drop, autodrop: r.autodrop, delay: r.delay ?? 0 })); }
-export function sendDropRules(conn: number, r: DropRules) { sendBoxCommand(conn, JSON.stringify({ cmd: 'droprules', drop: r.drop, autodrop: r.autodrop, delay: r.delay ?? 0 })); }
+export function sendDropRules(conn: number, r: DropRules) { sendBoxConfig(conn, 'droprules', JSON.stringify({ cmd: 'droprules', drop: r.drop, autodrop: r.autodrop, delay: r.delay ?? 0 })); }
 export function broadcastDropNow() { return broadcastBoxCommand(JSON.stringify({ cmd: 'dropnow' })); }
 export function dropOne(conn: number, slot: number, id: number, bag = 0, count?: number) { sendBoxCommand(conn, JSON.stringify({ cmd: 'dropone', slot, id, bag, ...(count != null ? { count } : {}) })); }
 export function dropClean(conn: number, items: string[]) { sendBoxCommand(conn, JSON.stringify({ cmd: 'dropclean', items })); }

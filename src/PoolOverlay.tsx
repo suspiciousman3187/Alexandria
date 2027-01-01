@@ -1,10 +1,10 @@
 import { MotionConfig, motion } from 'motion/react';
 import { createPortal } from 'react-dom';
-import { useEffect, useMemo, useState, type CSSProperties, type PointerEvent as RPointerEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { invoke } from '@tauri-apps/api/core';
 import { ItemHoverProvider } from './ItemTooltip';
-import { inTauri, broadcastSync, useBoxes } from './bridge';
+import { inTauri, sendBoxCommand, useBoxes } from './bridge';
 import { useStickyPersisted } from './sticky';
 import { ErrorBoundary } from './ErrorBoundary';
 import { savePoolGeom } from './poolGeom';
@@ -34,10 +34,16 @@ export default function PoolOverlay() {
   }, [ontop, win]);
   const boxes = useBoxes();
   const connKey = boxes.map((b) => b.conn).sort((a, b) => a - b).join(',');
+  const synced = useRef(new Set<number>());
   useEffect(() => {
     if (!connKey) return;
-    void broadcastSync();
-    const t = window.setTimeout(() => void broadcastSync(), 1200);
+    const live = connKey.split(',').map(Number);
+    const fresh = live.filter((c) => !synced.current.has(c));
+    synced.current = new Set(live);
+    if (fresh.length === 0) return;
+    const line = JSON.stringify({ cmd: 'sync' });
+    for (const c of fresh) sendBoxCommand(c, line);
+    const t = window.setTimeout(() => { for (const c of fresh) sendBoxCommand(c, line); }, 1200);
     return () => window.clearTimeout(t);
   }, [connKey]);
   // Remember the pop-out's position + size (logical px) across closes and restarts.

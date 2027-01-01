@@ -11,14 +11,14 @@ import { useSettings } from './settings';
 import { openPoolWindow, isPoolOverlay } from './overlayWindow';
 import { openAhDetail } from './ahNav';
 import { useDrop, setDrop } from './drop';
-import { usePoolStore, setCharRules, addRuleToChars, emptyRules, usePassOnLot, setPassOnLot, usePassRareOwned, setPassRareOwned, useAutoLotEnabled, setAutoLotEnabled, useAutoLotOff, setAutoLotChar } from './poolRules';
+import { usePoolStore, setCharRules, addRuleToChars, emptyRules, usePassOnLot, setPassOnLot, usePassRareOwned, setPassRareOwned, useAutoLotEnabled, setAutoLotEnabled, useAutoLotOff, setAutoLotChar, setLotChars, setLotKeep, removeLotItem } from './poolRules';
 import { usePoolPriceMode, setPoolPriceMode, usePoolPriceDefault, setPoolPriceDefault } from './poolPriceMode';
 import { useAlertNames, setAlertNames, useAlertOn, setAlertOn, useAlertVolume, setAlertVolume, useAlertSound, setAlertSound, testAlertTone, toggleAlert, hasAlert, useAlertActiveNames, dismissAlerts } from './poolAlerts';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { useSticky, useStickyChar } from './sticky';
 import { logicalRect, logicalViewport } from './uiZoom';
-import { Group, CharacterSelect, Select, Row, Toggle, SearchInput, Segmented, Stepper } from './ui';
-import { Popover } from './overlay';
+import { Group, CharacterSelect, Select, Row, Toggle, SearchInput, Segmented, Button } from './ui';
+import { Popover, Collapse } from './overlay';
 import { Crossfade } from './overlay';
 import { AnimatePresence, motion } from 'motion/react';
 import TreasuryImportModal from './TreasuryImportModal';
@@ -184,20 +184,15 @@ function PoolList({ items, now, assets, world, compact, dense, sellableIds, onMe
 }
 
 function RuleIcon({ id, name, assets }: { id?: number; name: string; assets?: string }) {
-  const [broken, setBroken] = useState(false);
   const icons = useAvailableIcons();
-  const has = id != null && icons.has(id);
-  const src = has && assets && inTauri ? convertFileSrc(`${assets}/icon_${id}.bmp`) : null;
   return (
     <div className="relative shrink-0 w-5 h-5 rounded bg-field grid place-items-center overflow-hidden">
-      {src && !broken
-        ? <img src={src} alt="" onError={() => setBroken(true)} className="w-full h-full object-contain" />
-        : <span className="text-fg-4 text-[8px] font-bold">{(name[0] || '?').toUpperCase()}</span>}
+      <IconInner id={id ?? 0} size={20} name={name} assets={assets} bmpHas={id != null && id > 0 && icons.has(id)} />
     </div>
   );
 }
 
-function ItemCombo({ existing, onAdd, assets }: { existing: string[]; onAdd: (name: string) => void; assets?: string }) {
+function ItemCombo({ existing, onAdd, assets, placeholder = 'Search items to add…' }: { existing: string[]; onAdd: (name: string, anchor?: DOMRect) => void; assets?: string; placeholder?: string }) {
   const db = useItemNames();
   const [q, setQ] = useState('');
   const [open, setOpen] = useState(false);
@@ -216,9 +211,8 @@ function ItemCombo({ existing, onAdd, assets }: { existing: string[]; onAdd: (na
       if (have.has(ln) || seen.has(ln) || !itemNameMatches(it.id, it.n, s)) continue;
       seen.add(ln);
       (ln.startsWith(s) ? pre : sub).push(it);
-      if (pre.length >= 10) break;
     }
-    return [...pre, ...sub].slice(0, 10);
+    return [...pre, ...sub];
   }, [db, q, have]);
   useEffect(() => { setHi(0); }, [q]);
 
@@ -226,7 +220,7 @@ function ItemCombo({ existing, onAdd, assets }: { existing: string[]; onAdd: (na
   const show = () => { sync(); setOpen(true); };
   const commit = (name: string) => {
     const n = name.trim();
-    if (n && !have.has(n.toLowerCase())) onAdd(n);
+    if (n && !have.has(n.toLowerCase())) onAdd(n, inputRef.current?.getBoundingClientRect());
     setQ(''); setOpen(false);
   };
 
@@ -250,7 +244,7 @@ function ItemCombo({ existing, onAdd, assets }: { existing: string[]; onAdd: (na
           else if (e.key === 'Enter') { e.preventDefault(); commit(matches[hi]?.n ?? q); }
           else if (e.key === 'Escape') { setOpen(false); }
         }}
-        placeholder="Search items to add…"
+        placeholder={placeholder}
         className="w-full bg-field border border-line rounded-md px-3 py-1.5 text-xs text-fg-2 placeholder-fg-4 outline-none focus:border-accent/50 transition-colors"
       />
       {createPortal(
@@ -273,7 +267,7 @@ function ItemCombo({ existing, onAdd, assets }: { existing: string[]; onAdd: (na
   );
 }
 
-function RuleList({ items, onChange, resolveId, assets, fanOut, qty, onQty }: { items: string[]; onChange: (v: string[]) => void; resolveId: (n: string) => number | undefined; assets?: string; fanOut?: { onlineCount: number; allCount: number; add: (itemName: string, scope: 'online' | 'all') => void }; qty?: Record<string, number>; onQty?: (name: string, n: number | undefined) => void }) {
+function RuleList({ items, onChange, resolveId, assets, fanOut }: { items: string[]; onChange: (v: string[]) => void; resolveId: (n: string) => number | undefined; assets?: string; fanOut?: { onlineCount: number; allCount: number; add: (itemName: string, scope: 'online' | 'all') => void } }) {
   const [filter, setFilter] = useState('');
   const [scope, setScope] = useState<'this' | 'online' | 'all'>('this');
   const addItem = (n: string) => {
@@ -325,19 +319,6 @@ function RuleList({ items, onChange, resolveId, assets, fanOut, qty, onQty }: { 
               >
                 <RuleIcon id={resolveId(name)} name={name} assets={assets} />
                 <span className="min-w-0 flex-1 truncate text-[11px] text-fg-2">{name}</span>
-                {onQty && (
-                  <div className="shrink-0 flex items-center gap-1.5 text-[10px] text-fg-4">
-                    <span>keep</span>
-                    {qty?.[name] != null ? (
-                      <>
-                        <Stepper value={qty[name]} min={1} onChange={(v) => onQty(name, v)} h="h-6" numW="w-7" title="Auto-lot until this character holds this many" />
-                        <button onClick={() => onQty(name, undefined)} title="Keep every copy instead" className="le-tap px-1 text-fg-4 hover:text-fg-2 transition-colors">all</button>
-                      </>
-                    ) : (
-                      <button onClick={() => onQty(name, 1)} title="Cap how many to keep" className="le-tap h-6 px-2 grid place-items-center rounded-md border border-line bg-field text-[11px] text-fg-3 hover:text-fg-2 hover:border-accent/50 transition-colors">All</button>
-                    )}
-                  </div>
-                )}
                 <button onClick={() => removeItem(name)} aria-label="Remove" className="shrink-0 grid place-items-center w-5 h-5 rounded text-fg-4 hover:text-fg hover:bg-line transition-colors">×</button>
               </motion.div>
             ))}
@@ -345,6 +326,269 @@ function RuleList({ items, onChange, resolveId, assets, fanOut, qty, onQty }: { 
         </div>
       )}
     </>
+  );
+}
+
+type LotEntry = { name: string; chars: { name: string; keep?: number }[] };
+
+const keepOf = (r: PoolRules, n: string) => {
+  const q = r.lotQty;
+  if (!q) return undefined;
+  if (q[n] != null) return q[n];
+  const lc = n.toLowerCase();
+  for (const [k, v] of Object.entries(q)) if (k.toLowerCase() === lc) return v;
+  return undefined;
+};
+
+const ownedOf = (c: KnownChar | undefined, id: number | undefined): number | null => {
+  if (!c?.inv || id == null) return null;
+  let n = 0;
+  for (const b of c.inv) { if (b.id === 3 || b.id === 17) continue; for (const it of b.items) if (it.id === id) n += it.c; }
+  return n;
+};
+
+const checkMark = (<svg viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="currentColor" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0"><path d="M5 12l5 5L20 6" /></svg>);
+
+function LimitInput({ value, onChange, label }: { value: number | undefined; onChange: (v: number | undefined) => void; label: string }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const put = (n: number) => { setDraft(null); const v = n > 0 ? Math.min(99999, n) : undefined; if (v !== value) onChange(v); };
+  const btn = 'shrink-0 w-7 grid place-items-center text-[14px] leading-none text-fg-3 enabled:hover:bg-line enabled:hover:text-fg disabled:opacity-30 transition-colors select-none';
+  return (
+    <div className="inline-flex items-stretch h-7 rounded-md border border-line bg-field overflow-hidden focus-within:border-accent/50">
+      <button type="button" disabled={value == null} onClick={() => put((value ?? 0) - 1)} aria-label={`Lower ${label}`} className={`${btn} border-r border-line`}>−</button>
+      <input
+        value={draft ?? (value ?? '')}
+        placeholder="No limit"
+        inputMode="numeric"
+        aria-label={label}
+        onFocus={(e) => e.target.select()}
+        onChange={(e) => setDraft(e.target.value.replace(/\D/g, '').slice(0, 5))}
+        onBlur={() => { if (draft != null) put(Number(draft) || 0); }}
+        onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+        className="w-[58px] bg-transparent text-center text-[12px] font-semibold text-fg tabular-nums outline-none placeholder:text-fg-4 placeholder:font-normal placeholder:text-[11px]"
+      />
+      <button type="button" onClick={() => put((value ?? 0) + 1)} aria-label={`Raise ${label}`} className={`${btn} border-l border-line`}>+</button>
+    </div>
+  );
+}
+
+function LotItemPanel({ entry, id, chars, knownBy, autoLotEnabled, isOn, onAssign }: {
+  entry: LotEntry; id: number | undefined; chars: KnownChar[]; knownBy: Map<string, KnownChar>; autoLotEnabled: boolean; isOn: (char: string) => boolean; onAssign: (names: string[]) => void;
+}) {
+  const anon = useAnon();
+  const assigned = new Map(entry.chars.map((c) => [c.name, c.keep]));
+  const names = [...new Set([...entry.chars.map((c) => c.name), ...chars.map((c) => c.name)])];
+  const [firstOrder] = useState(names);
+  const order = [...firstOrder.filter((n) => names.includes(n)), ...names.filter((n) => !firstOrder.includes(n))];
+  const online = chars.filter((c) => c.online).map((c) => c.name);
+  const [q, setQ] = useState('');
+  const [bulk, setBulk] = useState<number | undefined>(undefined);
+  const s = q.trim().toLowerCase();
+  const shown = s ? order.filter((n) => anon(n).toLowerCase().includes(s)) : order;
+  const toggle = (n: string) => onAssign(assigned.has(n) ? [...assigned.keys()].filter((x) => x !== n) : [...assigned.keys(), n]);
+  return (
+    <div className="border-t border-line bg-field/30 px-3 py-2.5">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="text-[11px] text-fg-4 mr-0.5">Select</span>
+        {online.length > 0 && <Button size="sm" onClick={() => onAssign([...new Set([...assigned.keys(), ...online])])}>Online</Button>}
+        <Button size="sm" onClick={() => onAssign(names)}>All</Button>
+        <Button size="sm" disabled={assigned.size === 0} onClick={() => onAssign([])}>None</Button>
+        {assigned.size > 1 && (
+          <span className="ml-auto flex items-center gap-1.5">
+            <LimitInput value={bulk} onChange={setBulk} label="limit for everyone selected" />
+            <Button size="sm" onClick={() => setLotKeep(entry.name, bulk)}>Set For All {assigned.size}</Button>
+          </span>
+        )}
+      </div>
+      {order.length > 10 && (
+        <SearchInput value={q} onChange={setQ} wrap="mt-2" placeholder="Find a character…" className="bg-field border border-line rounded-md px-3 py-1.5 text-xs text-fg-2 placeholder-fg-4 outline-none focus:border-accent/50 transition-colors" />
+      )}
+      <div className="mt-2.5 flex items-center gap-2 px-2 pb-1 text-[10px] font-bold uppercase tracking-wide text-fg-4">
+        <span className="flex-1">Lots This Item</span>
+        <span className="w-12 text-right">Owns</span>
+        <span className="w-[116px] text-center">Stop At</span>
+      </div>
+      <div className="rounded-lg border border-line bg-surface divide-y divide-line overflow-hidden">
+        {shown.map((n) => {
+          const on = assigned.has(n);
+          const keep = assigned.get(n);
+          const k = knownBy.get(n);
+          const have = ownedOf(k, id);
+          const done = on && keep != null && have != null && have >= keep;
+          return (
+            <div key={n} className="flex items-center gap-2 px-2 min-h-[38px]">
+              <button type="button" role="checkbox" aria-checked={on} onClick={() => toggle(n)} className="min-w-0 flex-1 self-stretch flex items-center gap-2 text-left">
+                <span className={`grid place-items-center w-4 h-4 rounded-[4px] border shrink-0 transition-colors ${on ? 'bg-accent border-transparent text-on-accent' : 'border-line-2 bg-field'}`}>{on && checkMark}</span>
+                <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${k?.online ? 'bg-emerald-400' : 'bg-fg-4'}`} />
+                <span className={`truncate text-[12px] ${on ? 'font-semibold text-fg' : 'text-fg-3'}`}>{anon(n)}</span>
+                {done && <span className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold bg-emerald-500/15 text-emerald-300">Done</span>}
+              </button>
+              {on && autoLotEnabled && !isOn(n) && <Button size="xs" className="shrink-0" title="Auto-lot is turned off for this character, so it will not lot anything" onClick={() => setAutoLotChar(n, true)}>Turn On Auto-Lot</Button>}
+              <span className={`w-12 shrink-0 text-right text-[12px] tabular-nums ${have ? 'text-fg-2' : 'text-fg-4'}`}>{have ?? '?'}</span>
+              <span className="w-[116px] shrink-0 flex justify-center">
+                {on && <LimitInput value={keep} onChange={(v) => setLotKeep(entry.name, v, n)} label={`limit for ${anon(n)}`} />}
+              </span>
+            </div>
+          );
+        })}
+        {shown.length === 0 && <div className="px-3 py-3 text-center text-[12px] text-fg-4">No characters match.</div>}
+      </div>
+    </div>
+  );
+}
+
+function LotItemRow({ entry, open, onToggle, chars, knownBy, resolveId, assets, autoLotEnabled, isOn, onAssign, onRemove }: {
+  entry: LotEntry; open: boolean; onToggle: () => void; chars: KnownChar[]; knownBy: Map<string, KnownChar>; resolveId: (n: string) => number | undefined; assets?: string;
+  autoLotEnabled: boolean; isOn: (char: string) => boolean; onAssign: (names: string[]) => void; onRemove: () => void;
+}) {
+  const anon = useAnon();
+  const id = resolveId(entry.name);
+  const count = entry.chars.length;
+  const few = count > 0 && count <= 3;
+  const limited = entry.chars.filter((c) => c.keep != null);
+  const done = limited.filter((c) => (ownedOf(knownBy.get(c.name), id) ?? -1) >= (c.keep ?? 0)).length;
+  const off = autoLotEnabled ? entry.chars.filter((c) => !isOn(c.name)).length : 0;
+  const sameLimit = limited.length === count && limited.every((c) => c.keep === limited[0].keep);
+  const limitText = limited.length === 0 ? 'No limit' : sameLimit ? `Stop at ${limited[0].keep} each` : 'Different limits';
+  return (
+    <div>
+      <div className={`flex items-center gap-1 pr-2 transition-colors ${open ? 'bg-field/50' : 'hover:bg-field/40'}`}>
+        <button type="button" onClick={onToggle} aria-expanded={open} className="min-w-0 flex-1 flex items-center gap-2.5 pl-3 py-2.5 text-left">
+          <svg viewBox="0 0 24 24" className={`w-3.5 h-3.5 shrink-0 text-fg-4 transition-transform ${open ? 'rotate-90' : ''}`} fill="none" stroke="currentColor" strokeWidth={2.4} strokeLinecap="round" strokeLinejoin="round"><path d="m9 6 6 6-6 6" /></svg>
+          <RuleIcon id={id} name={entry.name} assets={assets} />
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-[13px] font-semibold text-fg-2 leading-tight">{entry.name}</span>
+            <span className="mt-0.5 flex flex-wrap gap-x-2.5 text-[11px] text-fg-4 leading-snug">
+              {count === 0 && <span className="text-amber-300">No characters selected</span>}
+              {few && entry.chars.map((c) => {
+                const have = ownedOf(knownBy.get(c.name), id);
+                const full = c.keep != null && have != null && have >= c.keep;
+                return <span key={c.name}>{anon(c.name)}{c.keep != null && <span className={`ml-1 font-semibold tabular-nums ${full ? 'text-emerald-300' : 'text-fg-2'}`}>{have ?? '?'}/{c.keep}</span>}</span>;
+              })}
+              {count > 3 && <span>{count} characters</span>}
+              {(count > 3 || (few && limited.length === 0)) && <span>{limitText}</span>}
+              {count > 3 && limited.length > 0 && <span>{done} of {limited.length} done</span>}
+              {off > 0 && <span className="text-amber-300">Auto-lot off for {off === count ? (count === 1 ? 'this character' : 'all') : off}</span>}
+            </span>
+          </span>
+        </button>
+        <button type="button" onClick={onRemove} aria-label={`Remove ${entry.name}`} title="Remove from the lot list" className="shrink-0 grid place-items-center w-7 h-7 rounded text-fg-4 hover:text-red-300 hover:bg-red-500/10 transition-colors">×</button>
+      </div>
+      <Collapse open={open}>
+        <LotItemPanel entry={entry} id={id} chars={chars} knownBy={knownBy} autoLotEnabled={autoLotEnabled} isOn={isOn} onAssign={onAssign} />
+      </Collapse>
+    </div>
+  );
+}
+
+function LotListEditor({ known, chars, resolveId, assets, onImport }: { known: KnownChar[]; chars: KnownChar[]; resolveId: (n: string) => number | undefined; assets?: string; onImport: () => void }) {
+  const anon = useAnon();
+  const poolStore = usePoolStore();
+  const autoLotEnabled = useAutoLotEnabled();
+  const autoLotOff = useAutoLotOff();
+  const [drafts, setDrafts] = useState<string[]>([]);
+  const [recent, setRecent] = useState<string[]>([]);
+  const [openItem, setOpenItem] = useState<string | null>(null);
+  const [filter, setFilter] = useState('');
+  const knownBy = useMemo(() => new Map(known.map((k) => [k.name, k])), [known]);
+  const isOn = (c: string) => autoLotEnabled && !autoLotOff[c];
+
+  const all = useMemo<LotEntry[]>(() => {
+    const m = new Map<string, LotEntry>();
+    for (const n of drafts) m.set(n.toLowerCase(), { name: n, chars: [] });
+    for (const [char, r] of Object.entries(poolStore)) {
+      for (const n of r.lot) {
+        const lc = n.toLowerCase();
+        let e = m.get(lc);
+        if (!e) { e = { name: n, chars: [] }; m.set(lc, e); }
+        e.chars.push({ name: char, keep: keepOf(r, n) });
+      }
+    }
+    for (const e of m.values()) e.chars.sort((a, b) => a.name.localeCompare(b.name));
+    const rank = (e: LotEntry) => { const i = recent.indexOf(e.name.toLowerCase()); return i < 0 ? recent.length : i; };
+    return [...m.values()].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+  }, [poolStore, drafts, recent]);
+  const q = filter.trim().toLowerCase();
+  const shown = q ? all.filter((e) => nameMatches(e.name, q)) : all;
+  const lotters = useMemo(() => Object.entries(poolStore).filter(([, r]) => r.lot.length > 0).map(([n, r]) => ({ name: n, count: r.lot.length })).sort((a, b) => a.name.localeCompare(b.name)), [poolStore]);
+
+  const keepDraft = (name: string) => setDrafts((d) => (d.some((x) => x.toLowerCase() === name.toLowerCase()) ? d : [...d, name]));
+  const addItem = (name: string) => {
+    const lc = name.toLowerCase();
+    keepDraft(name);
+    setRecent((r) => [lc, ...r.filter((x) => x !== lc)]);
+    setFilter('');
+    setOpenItem(lc);
+  };
+  const assign = (e: LotEntry, names: string[]) => {
+    keepDraft(e.name);
+    const first = e.chars[0]?.keep;
+    setLotChars(e.name, names, e.chars.every((c) => c.keep === first) ? first : undefined);
+  };
+  const removeItem = (e: LotEntry) => {
+    setDrafts((d) => d.filter((x) => x.toLowerCase() !== e.name.toLowerCase()));
+    if (e.chars.length) removeLotItem(e.name);
+  };
+
+  return (
+    <div className="flex flex-col">
+      <Group title="Auto-Lot">
+        <Row label="Toggle Auto-Lotting Globally" desc="Selected characters lot the items below as they drop.">
+          <Toggle on={autoLotEnabled} onChange={setAutoLotEnabled} />
+        </Row>
+      </Group>
+
+      <Group title="Lot List" right={
+        <div className="flex items-center gap-2">
+          <Button size="sm" onClick={onImport}>Import From Treasury</Button>
+          <span className="text-[11px] text-fg-4 tabular-nums">{all.length}</span>
+        </div>
+      }>
+        <div className="px-3 pt-3">
+          <ItemCombo existing={all.map((e) => e.name)} placeholder="Add an item to auto-lot…" onAdd={addItem} assets={assets} />
+          {all.length > 6 && (
+            <SearchInput value={filter} onChange={setFilter} wrap="mb-2.5" placeholder="Filter list…" className="bg-field border border-line rounded-md px-3 py-1.5 text-xs text-fg-2 placeholder-fg-4 outline-none focus:border-accent/50 transition-colors" />
+          )}
+          <p className="mb-2.5 text-[11px] leading-snug text-fg-4">Open an item to choose who lots it and where each character stops. Once a character owns that many, counting every bag and the Mog House, it passes instead.</p>
+        </div>
+        {all.length === 0 ? (
+          <div className="text-center text-[12px] text-fg-4 py-5">Nothing on the lot list yet.</div>
+        ) : shown.length === 0 ? (
+          <div className="text-center text-[12px] text-fg-4 py-5">No items match.</div>
+        ) : shown.map((e) => {
+          const lc = e.name.toLowerCase();
+          return (
+            <LotItemRow
+              key={lc}
+              entry={e}
+              open={openItem === lc}
+              onToggle={() => setOpenItem(openItem === lc ? null : lc)}
+              chars={chars}
+              knownBy={knownBy}
+              resolveId={resolveId}
+              assets={assets}
+              autoLotEnabled={autoLotEnabled}
+              isOn={isOn}
+              onAssign={(names) => assign(e, names)}
+              onRemove={() => removeItem(e)}
+            />
+          );
+        })}
+      </Group>
+
+      {lotters.length > 0 && (
+        <Group title="Auto-Lot By Character" right={<span className="text-[11px] text-fg-4 tabular-nums">{lotters.length}</span>}>
+          {lotters.map((c) => (
+            <div key={c.name} className={`flex items-center gap-2.5 px-3.5 py-2 transition-opacity ${isOn(c.name) ? '' : 'opacity-50'}`}>
+              <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${knownBy.get(c.name)?.online ? 'bg-emerald-400' : 'bg-fg-4'}`} />
+              <span className="min-w-0 truncate text-[12px] font-semibold text-fg-2">{anon(c.name)}</span>
+              <span className="text-[11px] text-fg-4 tabular-nums">{c.count} item{c.count === 1 ? '' : 's'}</span>
+              <div className="ml-auto shrink-0" title={autoLotEnabled ? 'Auto-lot for this character' : 'Disabled by the master switch'}><Toggle on={isOn(c.name)} disabled={!autoLotEnabled} onChange={(v) => setAutoLotChar(c.name, v)} /></div>
+            </div>
+          ))}
+        </Group>
+      )}
+    </div>
   );
 }
 
@@ -360,8 +604,6 @@ export default function PoolView({ view = 'pool', compact = false, dense = false
   const poolStore = usePoolStore();
   const passOnLot = usePassOnLot();
   const passRareOwned = usePassRareOwned();
-  const autoLotEnabled = useAutoLotEnabled();
-  const autoLotOff = useAutoLotOff();
   const alertNames = useAlertNames();
   const alertOn = useAlertOn();
   const alertVol = useAlertVolume();
@@ -421,13 +663,6 @@ export default function PoolView({ view = 'pool', compact = false, dense = false
     if (r[kind].some((x) => x.toLowerCase() === itemName.toLowerCase())) return;
     setCharRules(charName, { ...r, [kind]: [...r[kind], itemName] });
   };
-  const removeRuleFor = (charName: string, kind: 'lot' | 'pass', itemName: string) => {
-    const r = poolStore[charName];
-    if (!r) return;
-    const q = { ...(r.lotQty ?? {}) };
-    delete q[itemName];
-    setCharRules(charName, { ...r, [kind]: r[kind].filter((x) => x !== itemName), lotQty: q });
-  };
 
   const nameToId = useMemo(() => {
     const m = new Map<string, number>();
@@ -446,10 +681,6 @@ export default function PoolView({ view = 'pool', compact = false, dense = false
   const priceEntries = useMemo(() => Object.entries(priceMode).map(([idStr, mode]) => ({ id: Number(idStr), mode, name: idToItemName.get(Number(idStr)) ?? `#${idStr}` })).sort((a, b) => a.name.localeCompare(b.name)), [priceMode, idToItemName]);
   const priceNames = useMemo(() => priceEntries.map((e) => e.name), [priceEntries]);
 
-  const lotOverview = useMemo(
-    () => Object.entries(poolStore).filter(([, r]) => r.lot.length > 0).sort((a, b) => a[0].localeCompare(b[0])),
-    [poolStore],
-  );
 
   const pool = (lead?.pool ?? []).slice().sort((a, b) => a.i - b.i);
 
@@ -501,7 +732,7 @@ export default function PoolView({ view = 'pool', compact = false, dense = false
 
   return (
     <div className="h-full flex flex-col">
-      {view !== 'pricelist' && (
+      {view !== 'pricelist' && view !== 'lotlist' && (
       <div data-tauri-drag-region={dragHeader ? '' : undefined} className={`shrink-0 border-b border-line flex flex-col gap-2.5 ${compact ? 'px-2 py-1.5' : 'px-4 pt-4 pb-3'}`}>
         {view === 'pool' ? (
           <div className="flex items-center gap-1.5">
@@ -542,60 +773,7 @@ export default function PoolView({ view = 'pool', compact = false, dense = false
             <PoolList key={selParty?.key} items={pool} now={now} assets={lead?.assets} world={world} compact={compact} dense={dense} sellableIds={sellableIds} onMenu={(item, rect, kind) => setMenu({ item, rect, kind })} />
           </div>
         ) : view === 'lotlist' ? (
-          <div className="flex flex-col">
-            <Group title="Auto-Lot">
-              <Row label="Toggle Auto-Lotting Globally">
-                <Toggle on={autoLotEnabled} onChange={setAutoLotEnabled} />
-              </Row>
-            </Group>
-            <Group title={`Lot List · ${editName}`} right={
-              <div className="flex items-center gap-2">
-                <button onClick={() => setImporting(true)} className="le-tap px-2.5 py-1 text-[11px] font-semibold rounded-md border border-line bg-field text-fg-3 hover:text-fg hover:border-accent/40 transition-colors">Import From Treasury</button>
-                <span className="text-[11px] text-fg-4 tabular-nums">{current.lot.length}</span>
-              </div>
-            }>
-              <div className="px-0.5 pb-1 text-[11px] text-fg-4">{editName} automatically lots these items from the treasure pool. Set <span className="text-fg-3 font-medium">keep</span> to stop once this character already holds that many.</div>
-            </Group>
-            <div className="mb-5 rounded-xl bg-surface border border-line p-3">
-              <RuleList
-                items={current.lot}
-                onChange={(v) => { const keep = new Set(v.map((n) => n.toLowerCase())); const q: Record<string, number> = {}; for (const [k, val] of Object.entries(current.lotQty ?? {})) if (keep.has(k.toLowerCase())) q[k] = val; update({ ...current, lot: v, lotQty: q }); }}
-                qty={current.lotQty}
-                onQty={(name, n) => { const q = { ...(current.lotQty ?? {}) }; if (n == null) delete q[name]; else q[name] = n; update({ ...current, lotQty: q }); }}
-                resolveId={resolveId}
-                assets={assetsAny}
-                fanOut={{ onlineCount: online.length, allCount: allCharNames.length, add: (n, scope) => addRuleToChars(scope === 'online' ? online.map((c) => c.name) : allCharNames, 'lot', n) }}
-              />
-            </div>
-
-            <Group title="Lot Overview" right={<span className="text-[11px] text-fg-4 tabular-nums">{lotOverview.length}</span>}>
-              {lotOverview.length === 0 ? (
-                <div className="text-center text-[12px] text-fg-4 py-6">No lot rules set on any character.</div>
-              ) : (
-                lotOverview.map(([char, r]) => (
-                  <div key={char} className={`flex items-start gap-3 px-3.5 py-2.5 transition-opacity ${!autoLotEnabled || autoLotOff[char] ? 'opacity-45' : ''}`}>
-                    <button
-                      onClick={() => setName(char)}
-                      className={`shrink-0 w-24 text-left text-[12px] font-semibold truncate transition-colors ${char === editName ? 'text-accent' : 'text-fg-2 hover:text-accent'}`}
-                    >
-                      {anon(char)}
-                    </button>
-                    <div className="flex flex-wrap gap-1.5 min-w-0 flex-1">
-                      {r.lot.map((n) => (
-                        <span key={n} className="inline-flex items-center gap-1 rounded bg-field border border-line pl-1.5 pr-0.5 py-0.5 text-[11px] text-fg-2">
-                          <RuleIcon id={resolveId(n)} name={n} assets={assetsAny} />
-                          <span className="truncate max-w-[140px]">{n}</span>
-                          {r.lotQty?.[n] != null && <span className="shrink-0 tabular-nums text-[10px] text-fg-4" title={`Keep ${r.lotQty[n]}`}>·{r.lotQty[n]}</span>}
-                          <button onClick={() => removeRuleFor(char, 'lot', n)} aria-label={`Remove ${n}`} title="Remove from this character's lot list" className="shrink-0 grid place-items-center w-4 h-4 rounded text-fg-4 hover:text-fg hover:bg-line transition-colors">×</button>
-                        </span>
-                      ))}
-                    </div>
-                    <div className="shrink-0" title={autoLotEnabled ? 'Auto-lot for this character' : 'Disabled by the master switch'}><Toggle on={autoLotEnabled && !autoLotOff[char]} disabled={!autoLotEnabled} onChange={(v) => setAutoLotChar(char, v)} /></div>
-                  </div>
-                ))
-              )}
-            </Group>
-          </div>
+          <LotListEditor known={known} chars={chars} resolveId={resolveId} assets={assetsAny} onImport={() => setImporting(true)} />
         ) : view === 'passlist' ? (
           <div className="flex flex-col">
             <Group title="Auto-Pass (All Characters)">

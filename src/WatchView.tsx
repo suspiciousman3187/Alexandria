@@ -3,6 +3,7 @@ import { convertFileSrc } from '@tauri-apps/api/core';
 import { useKnownCharacters, useAvailableIcons, inTauri, type KnownChar } from './bridge';
 import { useWatchStore, setWatchChar, addWatchItem, removeWatchItem, setWatchMin, isWatchedFor, emptyWatch, totalOf, type WatchChar } from './watch';
 import { useItemHover } from './ItemTooltip';
+import { IconInner } from './atlasIcon';
 import { Stepper, Toggle, SearchInput } from './ui';
 import { Modal, Collapse } from './overlay';
 import { useAnon } from './anonymize';
@@ -13,16 +14,10 @@ type CatItem = { id: number; n: string };
 
 function Icon({ id, n, assets }: { id: number; n: string; assets?: string }) {
   const hover = useItemHover({ id, n });
-  const [broken, setBroken] = useState(false);
-  const ready = useAvailableIcons().has(id);
-  const src = ready && assets && inTauri ? convertFileSrc(`${assets}/icon_${id}.bmp`) : null;
+  const icons = useAvailableIcons();
   return (
     <div {...hover} className="relative shrink-0 w-6 h-6 rounded bg-field grid place-items-center overflow-hidden">
-      {src && !broken ? (
-        <img src={src} alt="" onError={() => setBroken(true)} className="w-full h-full object-contain" />
-      ) : (
-        <span className="text-fg-4 text-[9px] font-bold">{(n[0] || '?').toUpperCase()}</span>
-      )}
+      <IconInner id={id} size={24} name={n} assets={assets} bmpHas={id > 0 && icons.has(id)} />
     </div>
   );
 }
@@ -63,7 +58,7 @@ function WatchPicker({ catalog, chars, initialTargets, assets, onAdd, onRemove, 
 
   const shown = useMemo(() => {
     const s = q.trim().toLowerCase();
-    return catalog.filter((it) => itemNameMatches(it.id, it.n, s)).slice(0, 200);
+    return catalog.filter((it) => itemNameMatches(it.id, it.n, s));
   }, [catalog, q]);
 
   return (

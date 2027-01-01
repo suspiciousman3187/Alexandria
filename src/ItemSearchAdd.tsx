@@ -23,7 +23,7 @@ export function ItemSearchAdd({ onAdd, placeholder, exclude, assets, className }
     for (const it of db) {
       const ln = it.n.toLowerCase();
       if (seen.has(ln) || (exclude && exclude(it.n)) || !itemNameMatches(it.id, it.n, s)) continue;
-      seen.add(ln); out.push(it); if (out.length >= 8) break;
+      seen.add(ln); out.push(it);
     }
     return out;
   }, [db, q, exclude]);

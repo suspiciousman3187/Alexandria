@@ -437,21 +437,30 @@ function Card({ meta, rect, pinned, variant, onClose, cardRef, onCardEnter, onCa
         </div>
       </div>
 
-      {tagStore.tags.length > 0 && (
-        <div className="mt-2.5 flex flex-wrap items-center gap-1">
-          <span className="text-[9px] font-bold uppercase tracking-wide text-fg-4 mr-0.5">Tags</span>
-          {tagStore.tags.map((t) => {
-            const has = (tagStore.assign[meta.id] ?? []).includes(t.id);
-            return (
-              <button key={t.id} onClick={() => bulkSetTag([meta.id], t.id, !has)} title={has ? `Remove ${t.name}` : `Tag as ${t.name}`}
-                className="px-2 py-0.5 rounded text-[10px] border font-semibold flex items-center gap-1 transition-colors"
-                style={has ? { backgroundColor: `${t.color}26`, color: t.color, borderColor: `${t.color}66` } : { color: t.color, borderColor: 'var(--color-line)' }}>
-                <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: t.color }} />{t.name}
-              </button>
-            );
-          })}
-        </div>
-      )}
+      {tagStore.tags.length > 0 && (() => {
+        const assigned = tagStore.assign[meta.id] ?? [];
+        const sorted = [...tagStore.tags].sort((a, b) => (assigned.includes(b.id) ? 1 : 0) - (assigned.includes(a.id) ? 1 : 0));
+        return (
+          <div className="mt-2.5">
+            <div className="flex items-center gap-1.5 mb-1">
+              <span className="text-[9px] font-bold uppercase tracking-wide text-fg-4">Tags</span>
+              {assigned.length > 0 && <span className="text-[9px] text-emerald-300/90 tabular-nums">{assigned.length} assigned</span>}
+            </div>
+            <div className="flex flex-wrap items-center gap-1 max-h-[88px] overflow-y-auto overscroll-contain pr-0.5">
+              {sorted.map((t) => {
+                const has = assigned.includes(t.id);
+                return (
+                  <button key={t.id} onClick={() => bulkSetTag([meta.id], t.id, !has)} title={has ? `Remove ${t.name}` : `Tag as ${t.name}`}
+                    className="px-2 py-0.5 rounded text-[10px] border font-semibold flex items-center gap-1 transition-colors shrink-0"
+                    style={has ? { backgroundColor: `${t.color}26`, color: t.color, borderColor: `${t.color}66` } : { color: t.color, borderColor: 'var(--color-line)' }}>
+                    <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: t.color }} />{t.name}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })()}
 
       {desc && (
         <div className="mt-2.5 text-[11px] leading-relaxed flex flex-col gap-0.5">

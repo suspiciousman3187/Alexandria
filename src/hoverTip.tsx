@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { motion } from 'motion/react';
 import { IconInner } from './atlasIcon';
@@ -32,31 +32,43 @@ export const setTip = (meta: TipMeta, rect: DOMRect) => { if (tipSuppressed) ret
 export const clearTip = () => { if (tipState) { tipState = null; tipSubs.forEach((f) => f()); } };
 export const suppressTip = (on: boolean) => { tipSuppressed = on; if (on) clearTip(); };
 
+export function useTipPlacement() {
+  const cardRef = useRef<HTMLDivElement>(null);
+  const [height, setHeight] = useState(0);
+  useLayoutEffect(() => {
+    const h = cardRef.current?.offsetHeight;
+    if (h && h !== height) setHeight(h);
+  });
+  const place = (anchor: DOMRect) => {
+    const W = 256;
+    const rect = logicalRect(anchor);
+    const vp = logicalViewport();
+    const fitsBelow = rect.bottom + 6 + height + 6 <= vp.h;
+    const fitsAbove = rect.top - 6 - height >= 6;
+    const clampX = (x: number) => Math.max(6, Math.min(x, vp.w - W - 6));
+    const left = fitsBelow || fitsAbove ? clampX(rect.left - 4) : rect.right + 6 + W + 6 <= vp.w ? rect.right + 6 : clampX(rect.left - W - 6);
+    const top = fitsBelow ? rect.bottom + 6 : fitsAbove ? rect.top - 6 - height : Math.max(6, Math.min(rect.top, vp.h - height - 6));
+    return { left, top, maxHeight: vp.h - 12 };
+  };
+  return { cardRef, place };
+}
+
 export function HoverTip({ assets, iconSet, server }: { assets?: string; iconSet: Set<number>; server?: string }) {
   const st = useSyncExternalStore((cb) => { tipSubs.add(cb); return () => tipSubs.delete(cb); }, () => tipState, () => tipState);
   const desc = useItemDescription(st?.meta.id ?? 0);
   const ahCat = useAhCatalog();
+  const { cardRef, place } = useTipPlacement();
   if (!st) return null;
   const { meta } = st;
-  const W = 256;
-  // Position in the tooltip's own (zoom-adjusted) coordinate space so a uiScale > 1 never throws it off-screen;
-  // see uiZoom.ts. No-op at 100%.
-  const rect = logicalRect(st.rect);
-  const vp = logicalViewport();
-  let left = rect.left - 4;
-  if (left + W > vp.w) left = vp.w - W - 6;
-  if (left < 6) left = 6;
-  const below = rect.bottom + 240 < vp.h;
-  const top = below ? rect.bottom + 6 : Math.max(6, rect.top - 6);
-  const maxH = Math.max(200, below ? vp.h - top - 8 : rect.top - 12);
   const badges = flagBadges(meta.f);
   const ahItem = ahCat.items.find((i) => i.id === meta.id);
   const gear = ahItem && (ahItem.lvl > 0 || (ahItem.j && ahItem.j.length > 0));
   const val = server ? getCachedValue(server, meta.id) : undefined;
   return createPortal(
     <motion.div
+      ref={cardRef}
       className="fixed z-[9998] pointer-events-none rounded-md border border-line-2 bg-popover shadow-2xl p-2.5 w-[256px] overflow-hidden flex flex-col"
-      style={{ left, top, maxHeight: maxH, transform: below ? undefined : 'translateY(-100%)' }}
+      style={place(st.rect)}
       initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.1 }}
     >
       <div className="flex items-start gap-2 shrink-0">
@@ -83,7 +95,7 @@ export function HoverTip({ assets, iconSet, server }: { assets?: string; iconSet
         </div>
       ) : null}
       {desc && (
-        <div className="mt-2 pt-2 border-t border-line max-h-[132px] overflow-hidden shrink-0">
+        <div className="mt-2 pt-2 border-t border-line shrink-0">
           <RichDescription text={desc} className="text-[10.5px] leading-relaxed flex flex-col gap-0.5" />
         </div>
       )}

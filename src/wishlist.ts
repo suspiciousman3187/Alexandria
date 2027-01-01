@@ -2,7 +2,9 @@ import { useSyncExternalStore } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { appDataPath, inTauri } from './bridge';
 
-export type WishItem = { id: number; n: string; stack?: boolean };
+export type WishItem = { id: number; n: string; stack?: boolean; note?: string };
+
+export const WISH_NOTE_MAX = 140;
 
 const sameEntry = (a: WishItem, id: number, stack: boolean) => a.id === id && !!a.stack === stack;
 
@@ -37,6 +39,14 @@ export function addWish(it: { id: number; n: string }, hasStack?: boolean) {
 }
 export function removeWish(id: number) { setWishlist(list.filter((x) => x.id !== id)); }
 export function removeWishEntry(id: number, stack: boolean) { setWishlist(list.filter((x) => !sameEntry(x, id, stack))); }
+export function setWishNote(id: number, stack: boolean, note: string) {
+  const t = note.trim().slice(0, WISH_NOTE_MAX);
+  setWishlist(list.map((x) => {
+    if (!sameEntry(x, id, stack)) return x;
+    const { note: _old, ...rest } = x;
+    return t ? { ...rest, note: t } : rest;
+  }));
+}
 
 export function useWishlist(): WishItem[] {
   return useSyncExternalStore((cb) => { subs.add(cb); return () => subs.delete(cb); }, () => list, () => list);

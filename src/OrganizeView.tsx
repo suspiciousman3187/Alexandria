@@ -23,15 +23,14 @@ import { useBoxes, useKnownCharacters, useAvailableIcons, retrieveItems, broadca
 import { useStoragePrefs, setCharLayout, STORABLE_BAGS, ALL_PLAYERS_KEY, ALL_PLAYERS_LABEL, type LayoutEntry } from './storagePrefs';
 import { ItemSearchAdd } from './ItemSearchAdd';
 import { useOrganize } from './useOrganize';
+import { IconInner } from './atlasIcon';
 import { SlotRoutingEditor } from './SlotRoutingEditor';
 
 function OrgIcon({ id, n, assets, sm }: { id: number; n: string; assets?: string; sm?: boolean }) {
-  const [broken, setBroken] = useState(false);
-  const ready = useAvailableIcons().has(id);
-  const src = ready && assets && inTauri ? convertFileSrc(`${assets}/icon_${id}.bmp`) : null;
+  const icons = useAvailableIcons();
   return (
     <div className={`${sm ? 'w-5 h-5' : 'w-7 h-7'} rounded bg-surface grid place-items-center overflow-hidden shrink-0`}>
-      {src && !broken ? <img src={src} alt="" onError={() => setBroken(true)} className={`${sm ? 'w-full h-full' : 'w-6 h-6'} object-contain`} /> : <span className="text-[9px] text-fg-4">{n.slice(0, 3)}</span>}
+      <IconInner id={id} size={sm ? 20 : 28} name={n} assets={assets} bmpHas={id > 0 && icons.has(id)} />
     </div>
   );
 }

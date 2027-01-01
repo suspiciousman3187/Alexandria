@@ -125,10 +125,14 @@ export function itemCategoryRank(id: number): number {
 // Split a search-box query into OR-terms on the common delimiters `|` and `,`, so one box can hunt several
 // items at once ("orcfeltrap | shinj" matches either). Each term is trimmed + lowercased; blanks dropped.
 // A query with no delimiter yields a single term = the old single-substring behavior.
+export function fold(s: string): string {
+  return s.toLowerCase().replace(/[’‘ʼ`´']/g, '').replace(/\s*\.\s*/g, '.');
+}
+
 export function searchTerms(query: string): string[] {
   const terms: string[] = [];
   for (const raw of query.split(/[|,]/)) {
-    const t = raw.trim().toLowerCase();
+    const t = fold(raw.trim());
     if (t) terms.push(t);
   }
   return terms;
@@ -138,7 +142,7 @@ export function searchTerms(query: string): string[] {
 // that used `text.toLowerCase().includes(q)` -- gives them the same multi-item search. Blank query -> false
 // (callers already skip filtering when the box is empty).
 export function nameMatches(text: string, query: string): boolean {
-  const lc = text.toLowerCase();
+  const lc = fold(text);
   for (const t of searchTerms(query)) if (lc.includes(t)) return true;
   return false;
 }
@@ -150,13 +154,15 @@ export function itemNameMatches(id: number, shownName: string, lcQuery: string, 
   const terms = searchTerms(lcQuery);
   if (terms.length === 0) return false;
   if (includeDesc && !descStarted) void loadDescs();   // pull the gear-stat index on the first search
-  const shown = shownName.toLowerCase();
+  const shown = fold(shownName);
   const full = fullById.get(id);
-  const desc = includeDesc ? descById.get(id) : undefined;   // lowercased gear stats/description (equippable gear only)
+  const foldedFull = full != null ? fold(full) : null;
+  const desc = includeDesc ? descById.get(id) : undefined;
+  const foldedDesc = desc != null ? fold(desc) : null;
   for (const t of terms) {
     if (shown.includes(t)) return true;
-    if (full != null && full.includes(t)) return true;
-    if (desc != null && desc.includes(t)) return true;
+    if (foldedFull != null && foldedFull.includes(t)) return true;
+    if (foldedDesc != null && foldedDesc.includes(t)) return true;
   }
   return false;
 }
@@ -198,12 +204,12 @@ export function useItemNames(): ItemName[] {
 export function getItemNames(): ItemName[] { return list; }
 
 export function resolveItemName(name: string): ItemName | null {
-  const lc = name.trim().toLowerCase();
+  const lc = fold(name.trim());
   if (!lc) return null;
   let partial: ItemName | null = null;
   for (const it of list) {
-    const n = it.n.toLowerCase();
-    const l = it.l?.toLowerCase();               // full (un-abbreviated) name, if any
+    const n = fold(it.n);
+    const l = it.l != null ? fold(it.l) : undefined;
     if (n === lc || l === lc) return it;
     if (!partial && (n.includes(lc) || (l != null && l.includes(lc)))) partial = it;
   }

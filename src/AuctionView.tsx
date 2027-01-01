@@ -9,7 +9,7 @@ import { useSettings, setSettings } from './settings';
 import { ALWAYS_BAGS } from './bagConstants';
 import { itemNameMatches } from './itemNames';
 import { useAhDetailTarget, closeAhDetail, type AhSellContext } from './ahNav';
-import { useWishlist, addWish, removeWish, removeWishEntry, type WishItem } from './wishlist';
+import { useWishlist, addWish, removeWish, removeWishEntry, setWishNote, WISH_NOTE_MAX, type WishItem } from './wishlist';
 import { IconInner } from './atlasIcon';
 import { logicalRect, logicalViewport } from './uiZoom';
 import { useItemHover, RichDescription, WhereOwned } from './ItemTooltip';
@@ -802,9 +802,9 @@ function BrowsePanel({ atah, assets, iconSet, conn, server, onGoWishlist, navIte
   useEffect(() => {
     if (conn == null) return;
     const ids: number[] = [];
-    for (const it of results) if (!requested.current.has(it.id)) { requested.current.add(it.id); ids.push(it.id); }
+    for (const it of results) if (!iconSet.has(it.id) && !requested.current.has(it.id)) { requested.current.add(it.id); ids.push(it.id); }
     if (ids.length) requestIcons(conn, ids);
-  }, [results, conn]);
+  }, [results, conn, iconSet]);
 
   if (cat.items.length === 0) {
     return (
@@ -1369,13 +1369,11 @@ function WishCombo({ assets, iconSet }: { assets?: string; iconSet: Set<number> 
     if (s.length < 2) return [];
     const pre: AhCatItem[] = [];
     const sub: AhCatItem[] = [];
-    let n = 0;
     for (const it of cat.items) {
       if (!itemNameMatches(it.id, it.n, s)) continue;
       (it.n.toLowerCase().startsWith(s) ? pre : sub).push(it);
-      if (++n >= 60) break;
     }
-    return [...pre, ...sub].slice(0, 10);
+    return [...pre, ...sub];
   }, [cat.items, q]);
   useEffect(() => { setHi(0); }, [q]);
 
@@ -1445,8 +1443,15 @@ function WishRow({ w, ac, server, assets, iconSet, onSelect }: { w: WishItem; ac
     : n <= 3 ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
       : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300';
   const leaf = acLeaf(ac);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState('');
+  const closing = useRef(false);
+  const openNote = () => { closing.current = false; setDraft(w.note ?? ''); setEditing(true); };
+  const closeNote = () => { closing.current = true; setEditing(false); };
+  const saveNote = () => { closeNote(); if (draft.trim() !== (w.note ?? '')) setWishNote(w.id, !!w.stack, draft); };
   return (
-    <div ref={rowRef} className="flex items-center gap-2 px-3 py-1.5 hover:bg-field transition-colors">
+    <div ref={rowRef} className="hover:bg-field transition-colors">
+    <div className="flex items-center gap-2 px-3 py-1.5">
       <button onClick={onSelect} className="min-w-0 flex-1 flex items-center gap-2.5 text-left">
         <div className="relative shrink-0 w-6 h-6 rounded bg-field grid place-items-center overflow-hidden">
           <IconInner id={w.id} size={24} name={w.n} assets={assets} bmpHas={w.id > 0 && iconSet.has(w.id)} />
@@ -1454,6 +1459,7 @@ function WishRow({ w, ac, server, assets, iconSet, onSelect }: { w: WishItem; ac
         <span className="min-w-0 flex-1">
           <span className="block truncate text-[12px] text-fg-2 leading-tight">{w.n}</span>
           <span className="block truncate text-[10px] text-fg-4 leading-tight">{leaf ? `${leaf} · ` : ''}{w.stack ? 'Stack' : 'Single'}</span>
+          {w.note && !editing && <span className="block truncate text-[10px] text-amber-200/90 leading-tight mt-0.5" title={w.note}>{w.note}</span>}
         </span>
       </button>
       {visible && market === undefined ? <RowSpinner /> : (
@@ -1467,7 +1473,26 @@ function WishRow({ w, ac, server, assets, iconSet, onSelect }: { w: WishItem; ac
           )}
         </>
       )}
+      <button onMouseDown={(e) => { if (editing) e.preventDefault(); }} onClick={() => (editing ? saveNote() : openNote())} title={w.note ? 'Edit note' : 'Add a note'} aria-label={w.note ? 'Edit note' : 'Add a note'} className={`shrink-0 grid place-items-center w-6 h-6 rounded hover:bg-line transition-colors ${w.note || editing ? 'text-amber-300 hover:text-amber-200' : 'text-fg-4 hover:text-fg-2'}`}>
+        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" /></svg>
+      </button>
       <button onClick={() => removeWishEntry(w.id, !!w.stack)} title="Remove from wishlist" className="shrink-0 grid place-items-center w-6 h-6 rounded text-fg-4 hover:text-red-400 hover:bg-line transition-colors">×</button>
+    </div>
+    {editing && (
+      <div className="flex items-center gap-1.5 pl-[44px] pr-3 pb-2">
+        <input
+          autoFocus
+          value={draft}
+          maxLength={WISH_NOTE_MAX}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); saveNote(); } else if (e.key === 'Escape') { e.preventDefault(); closeNote(); } }}
+          onBlur={() => { if (!closing.current) saveNote(); }}
+          placeholder="Add a note…"
+          className="min-w-0 flex-1 bg-field border border-line rounded-md px-2.5 py-1 text-[11px] text-fg-2 placeholder-fg-4 outline-none focus:border-accent/50 transition-colors"
+        />
+        {w.note && <button onMouseDown={(e) => { e.preventDefault(); closeNote(); setWishNote(w.id, !!w.stack, ''); }} className="le-tap shrink-0 px-2 py-1 text-[10px] font-semibold rounded-md border border-line bg-field text-fg-3 hover:text-red-300 hover:border-red-500/40 transition-colors">Clear</button>}
+      </div>
+    )}
     </div>
   );
 }
@@ -1482,8 +1507,8 @@ function WishlistPanel({ atah, assets, iconSet, conn, server }: { atah: boolean;
 
   useEffect(() => {
     if (conn == null || wish.length === 0) return;
-    requestIcons(conn, wish.map((w) => w.id));
-  }, [wish, conn]);
+    requestIcons(conn, wish.map((w) => w.id).filter((id) => !iconSet.has(id)));
+  }, [wish, conn, iconSet]);
 
   if (wish.length === 0 && !sel) {
     return (

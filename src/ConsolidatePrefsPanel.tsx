@@ -77,7 +77,7 @@ export default function ConsolidatePrefsPanel() {
     if (s.length < 2) return [] as ItemName[];
     const out: ItemName[] = [];
     const seen = new Set<string>();
-    for (const it of db) { const ln = it.n.toLowerCase(); if (seen.has(ln) || !itemNameMatches(it.id, it.n, s)) continue; seen.add(ln); out.push(it); if (out.length >= 8) break; }
+    for (const it of db) { const ln = it.n.toLowerCase(); if (seen.has(ln) || !itemNameMatches(it.id, it.n, s)) continue; seen.add(ln); out.push(it); }
     return out;
   }, [db, q]);
 

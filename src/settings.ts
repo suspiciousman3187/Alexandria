@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
-import { appDataPath, inTauri, broadcastBoxCommand, sendBoxCommand, useBoxes } from './bridge';
+import { appDataPath, inTauri, broadcastBoxConfig, sendBoxConfig, useBoxes } from './bridge';
 
 export type ChatSilence = { action: boolean; progress: boolean; error: boolean };
 export type ItemizerMatch = 'strict' | 'loose';
@@ -57,26 +57,26 @@ export function useSettingsSync() {
   const onlineKey = useMemo(() => boxes.map((b) => b.conn).sort((a, b) => a - b).join(','), [boxes]);
   useEffect(() => {
     if (!ready) return;
-    void broadcastBoxCommand(JSON.stringify({ cmd: 'silence', action: c.silence.action, progress: c.silence.progress, error: c.silence.error }));
+    void broadcastBoxConfig('silence', JSON.stringify({ cmd: 'silence', action: c.silence.action, progress: c.silence.progress, error: c.silence.error }));
   }, [c.silence.action, c.silence.progress, c.silence.error, onlineKey]);
   useEffect(() => {
     if (!ready) return;
-    void broadcastBoxCommand(JSON.stringify({ cmd: 'experimental', on: c.experimentalFeatures }));
+    void broadcastBoxConfig('experimental', JSON.stringify({ cmd: 'experimental', on: c.experimentalFeatures }));
   }, [c.experimentalFeatures, onlineKey]);
   useEffect(() => {
     if (!ready) return;
-    void broadcastBoxCommand(JSON.stringify({ cmd: 'memlog', on: c.memLog }));
+    void broadcastBoxConfig('memlog', JSON.stringify({ cmd: 'memlog', on: c.memLog }));
   }, [c.memLog, onlineKey]);
   useEffect(() => {
     if (!ready) return;
-    void broadcastBoxCommand(JSON.stringify({ cmd: 'ahdelay', sec: c.ahListDelaySec }));
+    void broadcastBoxConfig('ahdelay', JSON.stringify({ cmd: 'ahdelay', sec: c.ahListDelaySec }));
   }, [c.ahListDelaySec, onlineKey]);
   useEffect(() => {
     if (!ready) return;
     const excl = new Set(c.autoSortExclude);
     for (const b of boxes) {
       if (b.conn == null) continue;
-      sendBoxCommand(b.conn, JSON.stringify({ cmd: 'autosort', bags: excl.has(b.name) ? [] : c.autoSortBags }));
+      sendBoxConfig(b.conn, 'autosort', JSON.stringify({ cmd: 'autosort', bags: excl.has(b.name) ? [] : c.autoSortBags }));
     }
   }, [c.autoSortBags, c.autoSortExclude, onlineKey]);
 }

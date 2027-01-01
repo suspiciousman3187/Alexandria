@@ -6,7 +6,7 @@ import {
   broadcastDropRules, runOrganize, normalizeOrganizeRules, storeRequest, NOMAD_BAGS, inNomadZone,
   type KnownChar, type OrganizeRules,
 } from './bridge';
-import { resolveItemName, itemNameMatches, itemFullName } from './itemNames';
+import { resolveItemName, itemNameMatches, itemFullName, fold } from './itemNames';
 import { openUseAll } from './useAllHost';
 import { isPoolOverlay, isGearsetWindow } from './overlayWindow';
 import { addRuleToChars, removeRuleFromChar } from './poolRules';
@@ -384,7 +384,7 @@ function doFind(ctx: Ctx, a: string[], selfDefault: boolean, exact = false): str
     for (const it of entries) {
       // exact = match the whole item/KI name only (so "moglophone" won't also list "Moglophone II");
       // otherwise the normal fuzzy/prefix match.
-      if (q && (exact ? it.n.toLowerCase() !== q : !itemNameMatches(it.id, it.n, q, getSettings().itemizerMatch !== 'strict'))) continue;
+      if (q && (exact ? fold(it.n) !== fold(q) : !itemNameMatches(it.id, it.n, q, getSettings().itemizerMatch !== 'strict'))) continue;
       const k = `${it.loc}|${it.id}|${it.n}`;
       const m = merged.get(k);
       if (m) m.c += it.c; else merged.set(k, { loc: it.loc, id: it.id, n: it.n, c: it.c });

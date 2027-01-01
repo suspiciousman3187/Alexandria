@@ -62,9 +62,11 @@ export function removeShortcut(npc: string, option: number) {
   void save();
 }
 
+const ALWAYS_WATCH = ['Curio Vendor Moogle'];
+
 export function useShopNpcSync() {
   const shortcuts = useMenuShortcuts();
-  const names = useMemo(() => [...new Set(shortcuts.map((s) => s.npc))], [shortcuts]);
+  const names = useMemo(() => [...new Set([...ALWAYS_WATCH, ...shortcuts.map((s) => s.npc)])], [shortcuts]);
   const namesKey = names.join('|');
   const namesRef = useRef(names);
   namesRef.current = names;
